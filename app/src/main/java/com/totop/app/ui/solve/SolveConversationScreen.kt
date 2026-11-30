@@ -1,6 +1,7 @@
 package com.totop.app.ui.solve
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +61,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -436,25 +438,39 @@ private fun ModeRow(
     mode: TeachingMode,
     onSetMode: (TeachingMode) -> Unit,
 ) {
+    // 两张并排的卡片，而不是两个胶囊（0.9）。
+    //
+    // 胶囊的问题是只能放「直接讲解」「提示引导」六个字，
+    // 学生分不清两者差在哪，选完还要等回答了才知道。卡片能带一行解释，
+    // 选之前就知道这次会怎么讲。
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         TeachingMode.entries.forEach { candidate ->
             val selected = candidate == mode
-            Box(
+            val shape = RoundedCornerShape(Tokens.RadiusLarge)
+            Column(
                 modifier =
                     Modifier
-                        .clip(RoundedCornerShape(50))
+                        .weight(1f)
+                        .clip(shape)
                         .background(if (selected) Tokens.PrimaryContainer else Tokens.SurfaceVariant)
+                        .then(if (selected) Modifier.border(1.dp, Tokens.Primary, shape) else Modifier)
                         .clickable { onSetMode(candidate) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
                     text = ModeMeta.titleOf(candidate),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (selected) Tokens.Primary else Tokens.OnSurfaceVariant,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (selected) Tokens.Primary else Tokens.OnSurface,
+                )
+                Text(
+                    text = ModeMeta.shortOf(candidate),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Tokens.OnSurfaceVariant,
                 )
             }
         }
@@ -773,9 +789,9 @@ private fun Composer(
                             Text(
                                 text =
                                     when {
-                                        hasSolution -> "继续追问，或补拍一张更清楚的"
-                                        pageCount > 0 -> "说说你的思路（可不填）"
-                                        else -> "写下题目，或先拍一张照片"
+                                        hasSolution -> "继续追问"
+                                        pageCount > 0 -> "说说你的思路"
+                                        else -> "输入题目，或拍照"
                                     },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Tokens.OnSurfaceVariant,
@@ -868,7 +884,8 @@ private fun SendCircleButton(
     Box(
         modifier =
             Modifier
-                .size(44.dp)
+                // 与输入框的 minHeight 一致：两边高度不同时，按钮看起来会「浮」在输入框上方一点。
+                .size(46.dp)
                 .clip(CircleShape)
                 .background(if (enabled) Tokens.Primary else Tokens.OutlineStrong)
                 .clickable(enabled = enabled, onClick = onClick),

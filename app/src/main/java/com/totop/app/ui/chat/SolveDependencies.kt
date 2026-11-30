@@ -262,6 +262,18 @@ object ModeMeta {
             TeachingMode.GUIDED -> "提示引导"
         }
 
+    /**
+     * 卡片上那一行短说明（0.9）。
+     *
+     * 与 [descriptionOf] 分开是因为长度不同：设置页能放一整句，
+     * 拍题页的两张卡并排，每张只有一半屏宽，长句会折成三行把卡片撑高。
+     */
+    fun shortOf(mode: TeachingMode): String =
+        when (mode) {
+            TeachingMode.DIRECT -> "步骤与答案一次给全"
+            TeachingMode.GUIDED -> "先给方向，想不通再要提示"
+        }
+
     /** 模式一句话说明。 */
     fun descriptionOf(mode: TeachingMode): String =
         when (mode) {
