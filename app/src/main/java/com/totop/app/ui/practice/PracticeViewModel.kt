@@ -263,14 +263,14 @@ class PracticeViewModel
                 runCatching {
                     val latest = mistakeRepository.pageByKpoint(kpointId, PageRequest(page = 0, size = 1)).firstOrNull()
                     if (latest != null) mistakeRepository.setStatus(latest.id, MistakeStatus.UNDERSTOOD)
-                    // 写完状态要把掌握度按新输入重算一次，否则要点开知识点页才更新
-                    masteryRecorder.recompute(listOf(kpointId))
                 }
             }
         }
 
         /**
          * 写一条练习自评。
+         *
+         * 每次自评都会顺带重算该知识点的掌握度：日志是公式的输入，写完不重算等于白写。
          *
          * 挂在「该知识点下最近一条错题」上：review_log 的 mistakeId 是外键，没有错题就无处可挂，
          * 这种知识点（纯按知识点出题、从未错过的）本来也不需要更新掌握度。
@@ -298,6 +298,10 @@ class PracticeViewModel
                             source = ReviewSource.PRACTICE,
                         ),
                     )
+                    // 写完就重算：掌握度的输入是复习记录，若只在过关时重算，
+                    // 「仍不懂」这条路径写了日志却不影响分数，要等次日 Worker 才动——
+                    // 学生刚说了「我不会」，界面上却毫无变化，等于没听见。
+                    masteryRecorder.recompute(listOf(kpointId))
                 }
             }
         }
