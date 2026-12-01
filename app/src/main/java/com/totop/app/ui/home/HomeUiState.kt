@@ -26,26 +26,23 @@ data class ForgottenItem(
 /**
  * 首页的一个「学习概览」指标块。
  *
- * 为什么做成数据而不是在界面里写死四个格子：
- * 数值、单位、说明文字、是否已完成都会随数据变化（例如「今天已完成复习」），
+ * 为什么做成数据而不是在界面里写死几个格子：
+ * 数值、单位、说明文字都会随数据变化，
  * 把这些拼装留在 ViewModel 里，界面只负责画，测起来也只看这个列表。
  */
 data class HomeMetric(
     val key: String,
     val label: String,
     val value: String,
-    /** 一行补充说明，例如「比上周少 2 题」。 */
+    /** 一行补充说明，例如「这一周新进来的题」。 */
     val caption: String = "",
-    /** 0..1 的完成度；为 null 时不画进度条。 */
-    val progress: Float? = null,
 )
 
 /**
  * 首页状态。
  *
  * 所有字段都已经「翻译成人话」：
- * 掌握度 -> 学得怎么样 / 还要多练；
- * 排期任务 -> 待复习。
+ * 掌握度 -> 学得怎么样 / 还要多练。
  */
 data class HomeUiState(
     val greeting: String = "今天想解决哪道题？",
@@ -53,14 +50,10 @@ data class HomeUiState(
     val mistakeCount: Int = 0,
     /** 需要多练的知识点个数。 */
     val weakCount: Int = 0,
-    /** 今天待复习的条目数。 */
-    val dueReviewCount: Int = 0,
     /** 最近 7 天新增的错题数（首页概览用）。 */
     val weekMistakeCount: Int = 0,
     /** 已掌握的知识点数（掌握度 >= 70）。 */
     val masteredCount: Int = 0,
-    /** 今日复习完成度 0..1；没有待复习时按 1 处理。 */
-    val todayProgress: Float = 0f,
     /** 一句人话总结，例如「最近 7 天你在这 3 个知识点上错得较多」。 */
     val overviewHint: String = "",
     /** 需要多练的知识点列表（最多 3 条）。 */
@@ -75,13 +68,6 @@ data class HomeUiState(
     val metrics: List<HomeMetric>
         get() =
             listOf(
-                HomeMetric(
-                    key = "due",
-                    label = "今天待复习",
-                    value = dueReviewCount.toString(),
-                    caption = if (dueReviewCount == 0) "今天的复习已经清空" else "做完就少一题",
-                    progress = todayProgress,
-                ),
                 HomeMetric(
                     key = "week",
                     label = "近七天错题",
@@ -103,5 +89,5 @@ data class HomeUiState(
             )
 
     /** 是否是完全的新用户（没有任何学习记录）。 */
-    val isBlank: Boolean get() = !loading && mistakeCount == 0 && masteredCount == 0 && dueReviewCount == 0
+    val isBlank: Boolean get() = !loading && mistakeCount == 0 && masteredCount == 0
 }

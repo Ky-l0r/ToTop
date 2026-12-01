@@ -4,8 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.totop.app.data.repo.MistakeRepository
 import com.totop.app.domain.model.Subjects
-import com.totop.app.ui.mistakes.ReviewCandidate
-import com.totop.app.ui.mistakes.ReviewGateway
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,8 +14,11 @@ import javax.inject.Inject
 /**
  * 首页 ViewModel。
  *
- * 只做三件事：汇总错题数、挑出需要多练的知识点、统计待复习数量。
+ * 只做三件事：汇总错题数、挑出需要多练的知识点、统计已掌握数量。
  * 不调用任何模型，进入首页零 token 消耗。
+ *
+ * 复习功能已下线，首页不再读复习排期：
+ * Routes.REVIEW 已无任何入口，再展示到期待复习只会让学生看到一个进不去的数字。
  *
  * 失败策略：任何一项查询失败都不让整页空白，
  * 而是保留已拿到的部分并把原因写进 [HomeUiState.error]，
@@ -28,7 +29,6 @@ class HomeViewModel
     @Inject
     constructor(
         private val mistakes: MistakeRepository,
-        private val reviewGateway: ReviewGateway,
         private val knowledgeRepository: com.totop.app.data.repo.KnowledgeRepository,
         private val clock: com.totop.app.domain.usecase.port.DomainClock,
         private val insights: com.totop.app.data.repo.CompanionInsightRepository,
@@ -53,15 +53,6 @@ class HomeViewModel
                         }
 
                 val now = clock.nowUtcMillis()
-
-                // 待复习：本机已排期且今天到期的条目数（零 token，纯本地排期）
-                val due: List<ReviewCandidate> =
-                    runCatching {
-                        reviewGateway.dueCandidates(nowUtc = now)
-                    }.getOrElse { failure ->
-                        errors.add("复习计划读取失败：" + describe(failure))
-                        emptyList()
-                    }
 
                 // 近七天新增错题：首页要能看出「这周到底做了多少」，
                 // 只给一个历史总数没法反映最近的状态。
@@ -90,7 +81,7 @@ class HomeViewModel
                         errors.add("知识点目录读取失败：" + describe(failure))
                         null
                     }
-                // 目录拿不到时宁可少展示「还需要多练」，也要把错题数与待复习照常显示，
+                // 目录拿不到时宁可少展示「还需要多练」，也要把错题数照常显示，
                 // 避免一个次要模块失败导致整页空白。
                 val weak =
                     runCatching {
@@ -120,14 +111,9 @@ class HomeViewModel
                         greeting = _uiState.value.greeting,
                         mistakeCount = total,
                         weakCount = weak.size,
-                        dueReviewCount = due.size,
                         weekMistakeCount = weekMistakes,
                         masteredCount = mastered,
-                        // 今日完成度：完全没有待复习就是 1（今天已经清空），
-                        // 有到期任务但还没动就是 0。只看「有没有到期」，不做比率推测，
-                        // 避免估算出一个学生自己解释不了的百分比。
-                        todayProgress = if (due.isEmpty()) 1f else 0f,
-                        overviewHint = buildHint(total, weak.size, due.size),
+                        overviewHint = buildHint(total, weak.size),
                         weakKpoints = weak,
                         forgottenKpoints =
                             runCatching { insights.topForgotten(WEAK_LIMIT) }
@@ -151,15 +137,11 @@ class HomeViewModel
         private fun buildHint(
             total: Int,
             weakCount: Int,
-            dueCount: Int,
         ): String =
             when {
                 total == 0 -> "还没有错题记录。拍下第一道不会的题，我从这里开始陪你。"
-                weakCount > 0 && dueCount > 0 ->
-                    "你在 " + weakCount + " 个知识点上错得比较多，今天有 " + dueCount + " 题值得再练一遍。"
                 weakCount > 0 -> "你在 " + weakCount + " 个知识点上错得比较多，先把它们攻下来。"
-                dueCount > 0 -> "今天有 " + dueCount + " 题到点该复习了。"
-                else -> "错题都复习过了，保持这个节奏。"
+                else -> "错题本里的题都能做对了，去拍一道新的试试。"
             }
 
         private fun describe(throwable: Throwable): String =

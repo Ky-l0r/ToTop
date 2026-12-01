@@ -90,8 +90,9 @@ android {
         // 0.9.1：移除学习时长（概览三项、陪伴页计时链全删）。
         // 0.9.2：公式宿主裁剪 + 截完图清空页面（顶栏曾压着一行上一次的化学式）。
         // 0.9.3：首页 UI 优化（指标语义色、加载/错误态、日期与进度环、列表锚点与空态卡）。
-        versionCode = 15
-        versionName = "0.9.3"
+        // 0.9.4：首页信息架构改为学情优先，移除已下线复习功能的待复习展示。
+        versionCode = 16
+        versionName = "0.9.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }

@@ -4,8 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,11 +26,9 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,7 +39,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -55,11 +54,12 @@ import java.time.LocalDate
  * 默认首页：启动即进入。
  *
  * 信息架构（参考主流学习类 App 的浏览顺序，不复制其视觉）：
- * 1. 顶部问候 + 当天日期与今日复习进度；
- * 2. 学习概览卡：最近错题 / 还需要多练的知识点 / 待复习；
- * 3. 快捷入口四宫格；
- * 4. 最近学习记录与推荐复习。
+ * 1. 顶部问候 + 当天日期；
+ * 2. 近期学情：近七天错题 / 还需要多练 / 已掌握；
+ * 3. 最近不熟的知识点：常问与常错两组；
+ * 4. 常用功能四宫格。
  *
+ * 复习功能已下线，首页不再展示任何待复习数量与复习进度。
  * 文案全部口语化：内部叫「掌握度」「薄弱知识点」，界面上一律说人话。
  */
 @Composable
@@ -89,10 +89,10 @@ fun HomeScreen(
             color = Tokens.OnSurface,
         )
 
-        // 日期与复习进度只在数据就绪后出现：加载中显示 0 题会像「今天没任务」。
+        // 日期只在数据就绪后出现：加载中先留白，避免闪一下再换位置。
         if (!state.loading) {
             Spacer(Modifier.height(Tokens.SpaceXs))
-            TodayStatusRow(dueCount = state.dueReviewCount, progress = state.todayProgress)
+            TodayDateRow()
         }
 
         state.error?.let { message ->
@@ -118,7 +118,7 @@ fun HomeScreen(
     }
 }
 
-/** 三块内容，顺序即优先级：先看哪块最弱，再看最近学得怎么样，最后才是去别处。 */
+/** 三块内容，顺序即优先级：先看最近学得怎么样，再看哪块最弱，最后才是去别处。 */
 @Composable
 private fun HomeSections(
     state: HomeUiState,
@@ -130,6 +130,32 @@ private fun HomeSections(
 ) {
     val forgotten = state.forgottenKpoints
     val weak = state.weakKpoints
+
+    Spacer(Modifier.height(18.dp))
+    SectionTitle(title = "近期学情")
+    Spacer(Modifier.height(Tokens.SpaceSm))
+    // 指标永远三项一起显示（数值为 0 也照常显示）：空态交给下面那句提示，
+    // 而不是把整块藏起来——藏起来更像「坏了」。
+    // 三项并排：都是短数字，横向铺开比两列网格少一行高度。
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        state.metrics.forEach { metric ->
+            MetricCard(metric = metric, modifier = Modifier.weight(1f).fillMaxHeight())
+        }
+    }
+    if (state.overviewHint.isNotBlank()) {
+        Text(
+            text = state.overviewHint,
+            style = MaterialTheme.typography.bodySmall,
+            color = Tokens.OnSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 2.dp),
+        )
+    }
 
     Spacer(Modifier.height(18.dp))
     SectionTitle(title = "最近不熟的知识点")
@@ -160,31 +186,6 @@ private fun HomeSections(
             )
             Spacer(Modifier.height(Tokens.SpaceSm))
         }
-    }
-
-    Spacer(Modifier.height(18.dp))
-    SectionTitle(title = "近期学情")
-    Spacer(Modifier.height(Tokens.SpaceSm))
-    // 指标块永远有四个（数值为 0 也照常显示）：
-    // 空态交给下面那句提示，而不是把整块藏起来——藏起来更像「坏了」。
-    state.metrics.chunked(2).forEach { rowMetrics ->
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            rowMetrics.forEach { metric ->
-                MetricCard(metric = metric, modifier = Modifier.weight(1f))
-            }
-            repeat(2 - rowMetrics.size) { Spacer(Modifier.weight(1f)) }
-        }
-    }
-    if (state.overviewHint.isNotBlank()) {
-        Text(
-            text = state.overviewHint,
-            style = MaterialTheme.typography.bodySmall,
-            color = Tokens.OnSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 2.dp),
-        )
     }
 
     Spacer(Modifier.height(18.dp))
@@ -236,42 +237,19 @@ private fun SectionTitle(title: String) {
 }
 
 /**
- * 问候语下的一行：当天日期 + 今日复习进度环 + 一句状态。
+ * 问候语下的一行：当天日期。
  *
- * 进度环很小，只承担「今天做没做」的扫视判断；
- * 具体数字交给下面的学情卡，这里不重复。
+ * 只留日期：复习功能已下线，原先的进度环与「还有 N 题待复习」已经没有数据来源，
+ * 留着就成了一个永远显示「已完成」的假指标。
  */
 @Composable
-private fun TodayStatusRow(
-    dueCount: Int,
-    progress: Float,
-) {
-    val done = dueCount == 0 || progress >= 1f
-    val accent = if (done) Tokens.Success else Tokens.Primary
+private fun TodayDateRow() {
     val today = remember { LocalDate.now() }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = today.monthValue.toString() + "月" + today.dayOfMonth + "日 · " + chineseWeekday(today.dayOfWeek),
-            style = MaterialTheme.typography.bodySmall,
-            color = Tokens.OnSurfaceVariant,
-        )
-        Spacer(Modifier.width(Tokens.SpaceMd))
-        CircularProgressIndicator(
-            progress = { progress.coerceIn(0f, 1f) },
-            modifier = Modifier.size(16.dp),
-            strokeWidth = 3.dp,
-            color = accent,
-            trackColor = Tokens.Outline,
-            strokeCap = StrokeCap.Round,
-        )
-        Spacer(Modifier.width(Tokens.SpaceXs))
-        Text(
-            text = if (done) "今日复习已完成" else "还有 " + dueCount + " 题待复习",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
-            color = accent,
-        )
-    }
+    Text(
+        text = today.monthValue.toString() + "月" + today.dayOfMonth + "日 · " + chineseWeekday(today.dayOfWeek),
+        style = MaterialTheme.typography.bodySmall,
+        color = Tokens.OnSurfaceVariant,
+    )
 }
 
 private fun chineseWeekday(day: DayOfWeek): String =
@@ -311,10 +289,11 @@ private fun ErrorBanner(message: String) {
 }
 
 /**
- * 单个概览指标卡：图标圆标 + 数字 + 标签 + 一句说明（可选进度条）。
+ * 单个学情指标卡：图标 + 数字 + 标签 + 一句说明。
  *
- * 图标按指标语义区分（复习用闹钟、错题用本子、多练用警示、已掌握用对勾），
- * 数字再按语义配色：扫视时先靠形状与颜色分轻重，四张卡不再是同一个紫。
+ * 三项并排后每张卡只有约 1/3 屏宽，图标与标签挤不进同一行，
+ * 因此改成纵向堆叠：图标、数字、标签、说明依次往下，三张卡靠同一高度对齐。
+ * 数字再按语义配色：扫视时先靠颜色分轻重，三张卡不再是同一个紫。
  */
 @Composable
 private fun MetricCard(
@@ -323,25 +302,17 @@ private fun MetricCard(
 ) {
     val palette = metricPaletteOf(metric.key)
     SurfaceCard(modifier = modifier, tone = CardTone.Tint) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier =
-                    Modifier.size(Tokens.IconBoxSmall)
-                        .background(palette.container, RoundedCornerShape(Tokens.RadiusIcon)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = metricIconOf(metric.key),
-                    contentDescription = null,
-                    tint = palette.accent,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
-            Spacer(Modifier.width(Tokens.SpaceSm))
-            Text(
-                text = metric.label,
-                style = MaterialTheme.typography.labelMedium,
-                color = Tokens.OnSurfaceVariant,
+        Box(
+            modifier =
+                Modifier.size(Tokens.IconBoxSmall)
+                    .background(palette.container, RoundedCornerShape(Tokens.RadiusIcon)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = metricIconOf(metric.key),
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(17.dp),
             )
         }
         Spacer(Modifier.height(Tokens.SpaceSm))
@@ -351,34 +322,17 @@ private fun MetricCard(
             fontWeight = FontWeight.SemiBold,
             color = palette.accent,
         )
+        Text(
+            text = metric.label,
+            style = MaterialTheme.typography.labelMedium,
+            color = Tokens.OnSurfaceVariant,
+        )
         if (metric.caption.isNotBlank()) {
             Text(
                 text = metric.caption,
                 style = MaterialTheme.typography.labelSmall,
                 color = Tokens.OnSurfaceVariant,
             )
-        }
-        // 进度条只在有明确完成度时出现（目前只有「今天待复习」）
-        metric.progress?.let { value ->
-            Spacer(Modifier.height(Tokens.SpaceSm))
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .background(Tokens.Outline, RoundedCornerShape(2.dp)),
-            ) {
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth(value.coerceIn(0f, 1f))
-                            .height(4.dp)
-                            .background(
-                                if (value >= 1f) Tokens.Success else palette.accent,
-                                RoundedCornerShape(2.dp),
-                            ),
-                )
-            }
         }
     }
 }
@@ -390,8 +344,7 @@ private data class MetricPalette(
 )
 
 /**
- * 指标 key -> 语义配色。待复习是「今天要做的事」用主色；
- * 错题与薄弱是警示信息，用暖色；已掌握是正面结果，用绿色。
+ * 指标 key -> 语义配色。错题与薄弱是警示信息，用暖色；已掌握是正面结果，用绿色。
  * 未定义的 key 退回主色。
  */
 private fun metricPaletteOf(key: String): MetricPalette =
@@ -405,7 +358,6 @@ private fun metricPaletteOf(key: String): MetricPalette =
 /** 指标 key -> 图标。未定义的 key 退回通用图标。 */
 private fun metricIconOf(key: String): androidx.compose.ui.graphics.vector.ImageVector =
     when (key) {
-        "due" -> Icons.Filled.NotificationsActive
         "week" -> Icons.AutoMirrored.Filled.EventNote
         "weak" -> Icons.Filled.ReportProblem
         "mastered" -> Icons.Filled.CheckCircle
