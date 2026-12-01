@@ -1,6 +1,7 @@
 package com.totop.app.data.remote
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -13,6 +14,43 @@ import org.junit.jupiter.api.Test
  */
 @DisplayName("闪记解析")
 class QuickThinkParseTest {
+    @Test
+    @DisplayName("订正后的讲解优先于旧步骤")
+    fun correctedExplanationWinsOverOldSteps() {
+        val prompt =
+            QuickThinkParse.userPromptOf(
+                QuickThinkGateway.Input(
+                    subject = "math",
+                    stem = "求最小值",
+                    ask = "",
+                    standardAnswer = "B",
+                    method = "旧方法",
+                    standardSteps = listOf("旧答案 A 的步骤"),
+                    correctedExplanation = "先按新条件列式，再判别符号，得到 B",
+                ),
+            )
+        assertTrue(prompt.contains("最新订正后的完整讲解"))
+        assertTrue(prompt.contains("先按新条件列式"))
+        assertFalse(prompt.contains("旧答案 A 的步骤"))
+    }
+
+    @Test
+    @DisplayName("没有订正时提供当前完整步骤")
+    fun currentStepsAreIncluded() {
+        val prompt =
+            QuickThinkParse.userPromptOf(
+                QuickThinkGateway.Input(
+                    subject = "math",
+                    stem = "求最小值",
+                    ask = "",
+                    standardAnswer = "B",
+                    standardSteps = listOf("先列式", "再判别"),
+                ),
+            )
+        assertTrue(prompt.contains("当前答案的完整步骤"))
+        assertTrue(prompt.contains("- 先列式"))
+    }
+
     @Test
     @DisplayName("正常 JSON 按顺序取出")
     fun parsesPlainJson() {

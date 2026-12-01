@@ -152,6 +152,13 @@ data class SolutionPayload(
      * 只存展示状态，真正的数据落在 review_log（source = 核对）。
      */
     val selfCheckAgreed: Boolean? = null,
+    /**
+     * 最近一次老师订正或追问订正后，用于生成闪记与后续追问的讲解正文。
+     *
+     * 订正发生时只改 finalAnswer 会留下两个互相矛盾的输入：答案是新的、steps 仍是旧过程。
+     * 把订正后的正文单独存下来，闪记才能按当前答案重新组织思路，不沿用旧步骤。
+     */
+    val correctionContext: String = "",
 ) {
     /** 科目中文名。 */
     val subjectLabel: String get() = Subjects.label(subjectCode)
@@ -211,6 +218,29 @@ data class QuickThinkUi(
     /** 失败或没生成出来时的说明；非空表示这次没拿到可用内容。 */
     val message: String = "",
 )
+
+/** 导入标准答案确认后，追加到当前对话里的完整解题过程。 */
+internal object ImportedSolutionMessage {
+    fun render(solution: StandardSolution): String =
+        buildString {
+            append("【导入的标准答案】")
+            if (solution.method.isNotBlank()) {
+                append('\n').append("方法：").append(solution.method)
+            }
+            if (solution.steps.isNotEmpty()) {
+                append('\n').append("【解题过程】")
+                solution.steps.forEach { step ->
+                    append('\n').append(step.idx).append(". ").append(step.content)
+                    if (step.why.isNotBlank()) {
+                        append('\n').append("为什么：").append(step.why)
+                    }
+                }
+            }
+            if (solution.finalAnswer.isNotBlank()) {
+                append('\n').append("【答案】").append(solution.finalAnswer)
+            }
+        }.trim()
+}
 
 /** 首个错误的展示行。 */
 @kotlinx.serialization.Serializable

@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Keyboard
-import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -76,7 +75,6 @@ import com.totop.app.ui.chat.ConversationMessage
 import com.totop.app.ui.chat.ImportSolutionUi
 import com.totop.app.ui.chat.ModeMeta
 import com.totop.app.ui.chat.QuickThinkUi
-import com.totop.app.ui.chat.SolutionPayload
 import com.totop.app.ui.chat.SolveDraft
 import com.totop.app.ui.common.HoldToTalk
 import com.totop.app.ui.common.VoiceCapturePanel
@@ -137,14 +135,7 @@ fun SolveConversationScreen(
     onOpenKnowledgePoint: (String) -> Unit,
     onUnlockHint: (String) -> Unit,
     onRevealSolution: (String) -> Unit,
-    /** 自检「我核对过，一致」。 */
-    onSelfCheckAgree: (String?) -> Unit = {},
-    onRewriteSolution: (SolutionPayload) -> Unit = {},
-    /** 自检「核出来不一样」：把这题预填进追问。 */
-    onSelfCheckDisagree: (String?) -> Unit = {},
-    /** 解答卡「这题我不会」：就地把这道题改回「不会」。 */
-    onMarkUnknown: (String?) -> Unit = {},
-    /** 输入框「+」菜单：要一份标准解法 / 另一种做法。 */
+    /** 输入框「+」菜单：要一份标准解法。 */
     onRequestSolution: (SolutionAsk) -> Unit = {},
     /** 考场思维闪记的当前状态与操作。 */
     quickThink: QuickThinkUi = QuickThinkUi(),
@@ -228,10 +219,6 @@ fun SolveConversationScreen(
                 onOpenKnowledgePoint = onOpenKnowledgePoint,
                 onUnlockHint = onUnlockHint,
                 onRevealSolution = onRevealSolution,
-                onSelfCheckAgree = onSelfCheckAgree,
-                onRewriteSolution = onRewriteSolution,
-                onSelfCheckDisagree = onSelfCheckDisagree,
-                onMarkUnknown = onMarkUnknown,
                 modifier = Modifier.weight(1f),
             )
             if (!networkOnline) OfflineHint()
@@ -363,10 +350,6 @@ private fun ConversationList(
     onOpenKnowledgePoint: (String) -> Unit,
     onUnlockHint: (String) -> Unit,
     onRevealSolution: (String) -> Unit,
-    onSelfCheckAgree: (String?) -> Unit,
-    onSelfCheckDisagree: (String?) -> Unit,
-    onMarkUnknown: (String?) -> Unit,
-    onRewriteSolution: (SolutionPayload) -> Unit,
     // 由调用方传入 Modifier.weight(1f)：weight 是 ColumnScope 的扩展，
     // 在被抽出的独立 Composable 里没有 ColumnScope 上下文，只能从外面带进来。
     modifier: Modifier = Modifier,
@@ -394,10 +377,6 @@ private fun ConversationList(
                 onOpenKnowledgePoint = onOpenKnowledgePoint,
                 onUnlockHint = onUnlockHint,
                 onRevealSolution = onRevealSolution,
-                onSelfCheckAgree = onSelfCheckAgree,
-                onSelfCheckDisagree = onSelfCheckDisagree,
-                onMarkUnknown = onMarkUnknown,
-                onRewriteSolution = onRewriteSolution,
             )
         }
     }
@@ -626,21 +605,11 @@ private fun Composer(
                 voice.cancel()
                 onOpenAlbum()
             }
-            SolutionAsk.entries.forEach { kind ->
-                SheetAction(
-                    text = "看" + kind.label,
-                    icon =
-                        if (kind == SolutionAsk.STANDARD) {
-                            Icons.AutoMirrored.Filled.MenuBook
-                        } else {
-                            Icons.Filled.Lightbulb
-                        },
-                ) {
-                    attachMenuOpen = false
-                    // 与拍照一致：先把语音识别掐掉，否则识别结果会在提问发出后才落进输入框。
-                    voice.cancel()
-                    onRequestSolution(kind)
-                }
+            SheetAction(text = "看标准解法", icon = Icons.AutoMirrored.Filled.MenuBook) {
+                attachMenuOpen = false
+                // 与拍照一致：先把语音识别掐掉，否则识别结果会在提问发出后才落进输入框。
+                voice.cancel()
+                onRequestSolution(SolutionAsk.STANDARD)
             }
             SheetAction(text = "导入标准答案", icon = Icons.Filled.PhotoLibrary) {
                 attachMenuOpen = false
@@ -844,9 +813,7 @@ private fun Composer(
 /**
  * 输入框右侧的常驻动作：拍照 + 更多。
  *
- * 菜单里三行分成两组，中间用分隔线隔开：
- * - 上组「从相册选」是**输入**动作，加的是这道题的素材；
- * - 下组「标准解法 / 其他解法」是**提问**动作，前提是这道题已经有解答。
+ * 菜单按动作类型分组：拍照与相册属于输入，标准解法、导入答案与闪记围绕当前题目展开。
  *
  * 为什么不做成禁用态而是让它一直可点：
  * 下拉菜单里灰掉的项没有解释、也不知道差什么条件，学生只会觉得「又坏了」；
@@ -968,7 +935,7 @@ private fun QuickThinkPanel(
             color = Tokens.OnSurface,
         )
         Text(
-            text = "考场上最快的一条路，不是完整写法。",
+            text = "先给能照着做的具体步骤，再记最短路径。",
             style = MaterialTheme.typography.labelSmall,
             color = Tokens.OnSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp),

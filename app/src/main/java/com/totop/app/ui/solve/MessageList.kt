@@ -26,16 +26,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -70,10 +66,6 @@ internal fun MessageItem(
     onOpenKnowledgePoint: (String) -> Unit,
     onUnlockHint: (String) -> Unit,
     onRevealSolution: (String) -> Unit,
-    onSelfCheckAgree: (String?) -> Unit = {},
-    onSelfCheckDisagree: (String?) -> Unit = {},
-    onMarkUnknown: (String?) -> Unit = {},
-    onRewriteSolution: (SolutionPayload) -> Unit = {},
 ) {
     when {
         message.fromStudent -> StudentBubble(message)
@@ -85,10 +77,6 @@ internal fun MessageItem(
                 onOpenKnowledgePoint = onOpenKnowledgePoint,
                 onUnlockHint = onUnlockHint,
                 onRevealSolution = onRevealSolution,
-                onSelfCheckAgree = onSelfCheckAgree,
-                onSelfCheckDisagree = onSelfCheckDisagree,
-                onMarkUnknown = onMarkUnknown,
-                onRewriteSolution = onRewriteSolution,
             )
         else ->
             AssistantTextBubble(
@@ -321,31 +309,7 @@ private fun SolutionBubble(
     onOpenKnowledgePoint: (String) -> Unit,
     onUnlockHint: (String) -> Unit,
     onRevealSolution: (String) -> Unit,
-    onSelfCheckAgree: (String?) -> Unit,
-    onSelfCheckDisagree: (String?) -> Unit,
-    onMarkUnknown: (String?) -> Unit,
-    onRewriteSolution: (SolutionPayload) -> Unit,
 ) {
-    // 复写错题本前的确认：覆盖不可恢复，每次都要问一遍，不做「本会话已确认」。
-    var rewriteConfirm by remember { mutableStateOf(false) }
-    if (rewriteConfirm) {
-        AlertDialog(
-            onDismissRequest = { rewriteConfirm = false },
-            title = { Text("覆盖错题本里的答案？") },
-            text = { Text("会用这份解答覆盖原来的答案与完整过程，覆盖后无法恢复。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        rewriteConfirm = false
-                        onRewriteSolution(payload)
-                    },
-                ) { Text("覆盖") }
-            },
-            dismissButton = {
-                TextButton(onClick = { rewriteConfirm = false }) { Text("取消") }
-            },
-        )
-    }
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -508,13 +472,6 @@ private fun SolutionBubble(
             }
         }
 
-        // 自检：折叠着放，默认不展开——每张卡都摊开会把解答挤到看不见。
-        SelfCheckCard(
-            payload = payload,
-            onAgree = { onSelfCheckAgree(payload.mistakeId) },
-            onDisagree = { onSelfCheckDisagree(payload.mistakeId) },
-        )
-
         // 落库提示：入库成功给一句确认，用户才知道错题本里有东西了
         if (payload.mistakeId != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -528,27 +485,6 @@ private fun SolutionBubble(
                     text = "  已收进错题本",
                     style = MaterialTheme.typography.labelSmall,
                     color = Tokens.Success,
-                )
-            }
-            // 状态快捷出口：看完解答才反应过来「我其实不会」很常见，而自动判定只能看
-            // 模型有没有指出错在哪一步，看不出学生自己没懂。这里给一个就地入口，
-            // 不必进错题本绕「找题 → 点开 → 改状态」四步。
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                SmallAction(text = "这题我不会", onClick = { onMarkUnknown(payload.mistakeId) })
-                Text(
-                    text = "归到「不会」，复习先讲思路",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Tokens.OnSurfaceVariant,
-                )
-            }
-            // 复写：导入标准答案、看标准解答、追问订正，三条路都会走到这里。
-            // 只写过程与答案，不改状态、不写复习记录——复写是换一份更可信的答案，不是一次自评。
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                SmallAction(text = "用这份答案覆盖错题本", onClick = { rewriteConfirm = true })
-                Text(
-                    text = "覆盖后不可恢复",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Tokens.OnSurfaceVariant,
                 )
             }
         }
@@ -787,11 +723,13 @@ private fun SolutionStepsCard(payload: SolutionPayload) {
                 }
             }
             if (payload.finalAnswer.isNotBlank()) {
-                Text(
+                FormulaText(
                     text = "答案：" + payload.finalAnswer,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = Tokens.Primary,
-                    fontWeight = FontWeight.SemiBold,
+                    style =
+                        MaterialTheme.typography.bodyLarge.copy(
+                            color = Tokens.Primary,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
                 )
                 // 题型没判出来时补一行小字（0.9）：模型是按最可能的一种给的答案，
                 // 学生得知道「这是按单选算的」，否则多选题只给一个选项会被当成漏答。
@@ -933,75 +871,6 @@ private fun SmallAction(
                 .padding(horizontal = 14.dp, vertical = 9.dp),
     ) {
         Text(text = text, style = MaterialTheme.typography.labelMedium, color = Tokens.OnSurface)
-    }
-}
-
-/**
- * 「怎么验算」折叠卡。
- *
- * 取阶段 B 已经算好的 `check`（回代 / 量纲 / 范围），不额外调用模型。
- * 默认收起：每张解答卡都摊开一块验算，正文会被挤到看不见；
- * 而它本来就是「做完想再确认一下」才需要的东西。
- *
- * 三个动作的取舍：一致 -> 写复习记录并转「理解」；不一致 -> 把这题预填进追问
- * （我们还不知道他算出几，替他写死一个数就是编）；跳过 -> 什么都不记，不污染统计。
- */
-@Composable
-private fun SelfCheckCard(
-    payload: SolutionPayload,
-    onAgree: () -> Unit,
-    onDisagree: () -> Unit,
-) {
-    if (payload.check.isBlank()) return
-    var expanded by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "怎么验算",
-                style = MaterialTheme.typography.labelLarge,
-                color = Tokens.Primary,
-            )
-            Text(
-                text = if (expanded) "收起" else "展开",
-                style = MaterialTheme.typography.labelSmall,
-                color = Tokens.OnSurfaceVariant,
-                modifier = Modifier.padding(start = 8.dp),
-            )
-        }
-        if (expanded) {
-            FormulaText(text = payload.check, style = MaterialTheme.typography.bodySmall)
-            when (payload.selfCheckAgreed) {
-                true ->
-                    Text(
-                        text = "已核对一致：这道题转成「理解」，今天记一次复习",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Tokens.Success,
-                    )
-                false ->
-                    Text(
-                        text = "已把追问填进输入框，补上你算出的结果再发送",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Tokens.OnSurfaceVariant,
-                    )
-                null ->
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SmallAction(text = "我核对过，一致", onClick = onAgree)
-                        SmallAction(text = "核出来不一样", onClick = onDisagree)
-                        Text(
-                            text = "跳过",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Tokens.OnSurfaceVariant,
-                            modifier = Modifier.clickable { expanded = false },
-                        )
-                    }
-            }
-        }
     }
 }
 

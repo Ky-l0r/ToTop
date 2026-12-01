@@ -83,8 +83,19 @@
                 return;
             }
             try {
-                var rect = slot.getBoundingClientRect();
                 var ratio = pixelRatio();
+                var slotRect = slot.getBoundingClientRect();
+                // slot 为了处理长公式会先按最大可用宽度排版；若直接回报它的宽度，
+                // 即使内容只有一个字母，位图也会占近一整行，把后面的中文和标点挤到下一行。
+                // 用 Range 量实际内容的包围盒，再把 slot 收到内容宽度，长公式仍受最大宽度约束。
+                var range = document.createRange();
+                range.selectNodeContents(slot);
+                var contentRect = range.getBoundingClientRect();
+                var horizontalPadding = 8;
+                var contentWidth = Math.ceil(contentRect.width) + horizontalPadding;
+                var width = Math.max(1, Math.min(slotRect.width, contentWidth));
+                slot.style.width = width + "px";
+                var rect = slot.getBoundingClientRect();
                 bridge.onRendered(
                     String(id),
                     Math.ceil(rect.width * ratio) || 1,

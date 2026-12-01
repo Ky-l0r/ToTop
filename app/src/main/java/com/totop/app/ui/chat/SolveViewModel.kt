@@ -325,6 +325,7 @@ class SolveViewModel
                 _phase.value = ComposerPhase.EMPTY
                 _stages.value = emptyList()
                 _streamText.value = ""
+                _quickThink.value = QuickThinkUi()
                 lastSentQuestion = null
                 lastFollowUp = null
                 // 重开历史会话时，勾选是否变绿要按题目在库里的真实标记来定，
@@ -406,6 +407,7 @@ class SolveViewModel
             _phase.value = ComposerPhase.EMPTY
             _stages.value = emptyList()
             _streamText.value = ""
+            _quickThink.value = QuickThinkUi()
             lastSentQuestion = null
             lastFollowUp = null
             // 新会话没有题目，勾选必须回到中性色，不能把上一题的「已掌握」带过来
@@ -1106,9 +1108,47 @@ class SolveViewModel
                         )
                     }
                 }
+                if (ok && payload != null) {
+                    val importedSteps =
+                        solution.steps.map { step ->
+                            SolutionStepView(idx = step.idx, content = step.content, why = step.why)
+                        }
+                    _messages.update { list ->
+                        val updated =
+                            list.map { message ->
+                                val current = message.solution
+                                if (current != null && current.mistakeId == mistakeId) {
+                                    message.copy(
+                                        solution =
+                                            current.copy(
+                                                steps = importedSteps,
+                                                finalAnswer = solution.finalAnswer,
+                                                method = solution.method.ifBlank { payload.method },
+                                                fullSolutionRevealed = true,
+                                                correctionContext = "",
+                                            ),
+                                    )
+                                } else {
+                                    message
+                                }
+                            }
+                        // 导入后把完整过程再输出一次：确认框只展示答案与步数，
+                        // 不追加这条消息，学生就看不到导入的步骤到底长什么样。
+                        updated +
+                            ConversationMessage(
+                                id = UUID.randomUUID().toString(),
+                                fromStudent = false,
+                                text = ImportedSolutionMessage.render(solution),
+                                correctionNote = "已用导入的答案覆盖错题本，并存进资料库",
+                                createdAtUtc = System.currentTimeMillis(),
+                            )
+                    }
+                    invalidateQuickThink()
+                }
                 pendingImport = null
                 _importSolution.value = ImportSolutionUi()
                 showToast(if (ok) "已用导入的答案覆盖错题本，并存进资料库" else "这条错题已被删除，没能更新")
+                if (ok && payload != null) persistSession(payload.subjectCode)
             }
         }
 
@@ -1137,6 +1177,7 @@ class SolveViewModel
             }
             _quickThink.value = QuickThinkUi(visible = true, loading = true)
             viewModelScope.launch {
+                val correctedExplanation = payload.correctionContext
                 val steps =
                     runCatching {
                         quickThinkGateway.think(
@@ -1148,7 +1189,14 @@ class SolveViewModel
                                     ask = payload.ask,
                                     options = payload.options,
                                     standardAnswer = payload.finalAnswer,
-                                    method = payload.method,
+                                    method = if (correctedExplanation.isBlank()) payload.method else "",
+                                    standardSteps =
+                                        if (correctedExplanation.isBlank()) {
+                                            payload.steps.map { it.content }
+                                        } else {
+                                            emptyList()
+                                        },
+                                    correctedExplanation = correctedExplanation,
                                 ),
                             requestId = java.util.UUID.randomUUID().toString(),
                         )
@@ -1166,119 +1214,6 @@ class SolveViewModel
         /** 关闭闪记面板：只收起界面，不清结果，下次打开还在。 */
         fun dismissQuickThink() {
             _quickThink.update { it.copy(visible = false) }
-        }
-
-        /**
-         * 「用这份答案覆盖错题本」（0.9 复写规则）。
-         *
-         * 导入标准答案、点开标准解答、追问中 AI 订正，三条途径都汇到这里：
-         * 写一次完整过程与答案，并记下「这份是从哪来的」。
-         *
-         * 不改状态、不写复习记录：复写是换一份更可信的答案，不是一次复习自评，
-         * 写成自评会把掌握度算成「做对了」。
-         */
-        fun onRewriteSolution(payload: SolutionPayload) {
-            val mistakeId = payload.mistakeId
-            if (mistakeId.isNullOrBlank()) {
-                showToast("这道题还没进错题本，先看解答就好")
-                return
-            }
-            viewModelScope.launch {
-                val solution =
-                    com.totop.app.domain.model.StandardSolution(
-                        steps =
-                            payload.steps.map {
-                                com.totop.app.domain.model.SolutionStep(
-                                    idx = it.idx,
-                                    content = it.content,
-                                    why = it.why,
-                                )
-                            },
-                        finalAnswer = payload.finalAnswer,
-                        method = payload.method,
-                    )
-                val ok =
-                    runCatching {
-                        selfCheckRepository.rewriteSolution(
-                            mistakeId = mistakeId,
-                            solution = solution,
-                            source = com.totop.app.domain.model.SolutionSource.AI,
-                        )
-                    }.getOrDefault(false)
-                // 覆盖后不刷新界面状态：错题详情走数据库流，下次打开自然是最新的；
-                // 这里只需告诉学生「成了没有」，他不用手动刷新什么。
-                showToast(if (ok) "错题本里的答案与过程已更新" else "这条错题已被删除，没能更新")
-            }
-        }
-
-        /**
-         * 「我核对过，一致」：写一条复习记录（来源=核对），并把这道题推到「理解」。
-         *
-         * 同一天只记一次：反复点不该把掌握度刷上去，重复点击只更新卡片状态。
-         */
-        fun onSelfCheckAgree(mistakeId: String?) {
-            if (mistakeId.isNullOrBlank()) {
-                showToast("这道题还没进错题本，先看解答就好")
-                return
-            }
-            viewModelScope.launch {
-                val recorded = runCatching { selfCheckRepository.recordAgreement(mistakeId) }.getOrDefault(false)
-                markSelfCheck(mistakeId, agreed = true)
-                showToast(
-                    if (recorded) "已记为核对过：这道题转成「理解」，计入今天的复习" else "今天已经记过一次，同一天不重复计入掌握度",
-                )
-            }
-        }
-
-        /**
-         * 「我核出来不一样」：把追问预填进输入框，由学生补上自己算出的数再发送。
-         *
-         * 不自动发送：此时还不知道他算出的是几，替他写死一个数就是编。
-         */
-        fun onSelfCheckDisagree(mistakeId: String?) {
-            markSelfCheck(mistakeId, agreed = false)
-            _draft.update { it.copy(studentProcess = "我按解答里的验算核对了一遍，得到的结果和答案不一致：") }
-            showToast("已填进输入框，补上你算出的结果再发送")
-        }
-
-        /**
-         * 解答卡「这题我不会」：把这道题改回「不会」。
-         *
-         * 状态现在是自动判定的（有错因→错误，其余→不会），但自动判定只看模型能不能指出
-         * 错在哪一步，看不出「学生自己觉得没懂」。看完解答才反应过来「我其实不会」很常见，
-         * 所以给一个就地出口，不必进错题本绕「找题 → 点开 → 改状态」四步。
-         *
-         * 只改状态，不写复习记录：这不是一次复习自评，写成自评会把掌握度算成「做对了」。
-         */
-        fun markUnknown(mistakeId: String?) {
-            if (mistakeId.isNullOrBlank()) {
-                showToast("这道题还没进错题本，先看解答就好")
-                return
-            }
-            viewModelScope.launch {
-                val ok =
-                    runCatching { mistakeRepository.setStatus(mistakeId, MistakeStatus.UNKNOWN) }
-                        .getOrDefault(false)
-                showToast(if (ok) "已归类为「不会」" else "没改成功，稍后再试")
-            }
-        }
-
-        /** 更新某一题的核对状态（按 mistakeId 找到那张解答卡）。 */
-        private fun markSelfCheck(
-            mistakeId: String?,
-            agreed: Boolean,
-        ) {
-            if (mistakeId.isNullOrBlank()) return
-            _messages.update { list ->
-                list.map { message ->
-                    val current = message.solution
-                    if (current != null && current.mistakeId == mistakeId) {
-                        message.copy(solution = current.copy(selfCheckAgreed = agreed))
-                    } else {
-                        message
-                    }
-                }
-            }
         }
 
         /**
@@ -1415,11 +1350,11 @@ class SolveViewModel
                     ?: com.totop.app.domain.model.TeacherAnswerResult.Ignored
             when (result) {
                 com.totop.app.domain.model.TeacherAnswerResult.Written -> {
-                    updateSolution(replyId) { it.copy(finalAnswer = answer) }
+                    applyCorrectionToCards(mistakeId = mistakeId, answer = answer, replyId = replyId)
                     updateMessage(replyId) { it.copy(correctionNote = "已按老师的答案更新：" + answer) }
                 }
                 com.totop.app.domain.model.TeacherAnswerResult.WrittenDisputed -> {
-                    updateSolution(replyId) { it.copy(finalAnswer = answer) }
+                    applyCorrectionToCards(mistakeId = mistakeId, answer = answer, replyId = replyId)
                     updateMessage(replyId) {
                         it.copy(
                             correctionNote =
@@ -1507,6 +1442,10 @@ class SolveViewModel
                 // 重算后结论没变也要给回执：学生质疑过，就该看到「确实核对过了」，
                 // 否则他会以为 AI 只是把原答案又抄了一遍。
                 if (verifiedOnly) {
+                    val mistakeId = payload.mistakeId
+                    if (!mistakeId.isNullOrBlank()) {
+                        applyCorrectionToCards(mistakeId = mistakeId, answer = answer, replyId = replyId)
+                    }
                     updateMessage(replyId) {
                         it.copy(correctionNote = "已按你说的重算，结论没变：" + answer)
                     }
@@ -1536,16 +1475,7 @@ class SolveViewModel
                 return
             }
             // 界面上的卡片同步改：同一个屏幕上不能同时出现新旧两个答案
-            _messages.update { list ->
-                list.map { message ->
-                    val current = message.solution
-                    if (current != null && current.mistakeId == mistakeId) {
-                        message.copy(solution = current.copy(finalAnswer = answer))
-                    } else {
-                        message
-                    }
-                }
-            }
+            applyCorrectionToCards(mistakeId = mistakeId, answer = answer, replyId = replyId)
             updateMessage(replyId) {
                 it.copy(correctionNote = "已把订正写进错题本 · 新答案：" + answer)
             }
@@ -1557,7 +1487,12 @@ class SolveViewModel
                 stem = solution.stem,
                 known = solution.known,
                 ask = solution.ask,
-                steps = solution.steps.map { it.content },
+                steps =
+                    if (solution.correctionContext.isBlank()) {
+                        solution.steps.map { it.content }
+                    } else {
+                        solution.correctionContext.lines()
+                    },
                 finalAnswer = solution.finalAnswer,
                 method = solution.method,
                 errorTypeLabel = solution.firstError?.typeLabel.orEmpty(),
@@ -2101,6 +2036,36 @@ class SolveViewModel
                 val payload = message.solution ?: return@updateMessage message
                 message.copy(solution = block(payload))
             }
+        }
+
+        /**
+         * 把订正同步到同一道题的所有解答卡，并保留订正后的讲解。
+         *
+         * 追问回复本身没有结构化解题卡，按回复 ID 更新会漏掉真正的解答卡；
+         * 按错题 ID 找到卡片后再更新，答案与闪记输入才不会分叉。
+         */
+        private fun applyCorrectionToCards(
+            mistakeId: String,
+            answer: String,
+            replyId: String,
+        ) {
+            val explanation = _messages.value.firstOrNull { it.id == replyId }?.text.orEmpty()
+            _messages.update { list ->
+                list.map { message ->
+                    val current = message.solution
+                    if (current != null && current.mistakeId == mistakeId) {
+                        message.copy(solution = current.copy(finalAnswer = answer, correctionContext = explanation))
+                    } else {
+                        message
+                    }
+                }
+            }
+            invalidateQuickThink()
+        }
+
+        /** 答案或过程变化后旧闪记立即失效；下次打开必须基于当前答案重新生成。 */
+        private fun invalidateQuickThink() {
+            _quickThink.value = QuickThinkUi()
         }
 
         // ---------- 落库 ----------

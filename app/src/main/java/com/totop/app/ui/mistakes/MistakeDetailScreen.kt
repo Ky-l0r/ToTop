@@ -417,11 +417,13 @@ private fun SolutionCard(detail: MistakeDetailUi) {
         val answer = detail.finalAnswer.ifBlank { detail.steps.lastOrNull()?.content.orEmpty() }
         if (detail.finalAnswer.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
-            Text(
+            com.totop.app.ui.components.FormulaText(
                 text = "答案：" + detail.finalAnswer,
-                style = MaterialTheme.typography.bodyLarge,
-                color = Tokens.Primary,
-                fontWeight = FontWeight.SemiBold,
+                style =
+                    MaterialTheme.typography.bodyLarge.copy(
+                        color = Tokens.Primary,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
             )
         }
         // answer 变量仅用于兜底提示，避免未使用告警

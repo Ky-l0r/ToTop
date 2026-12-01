@@ -32,6 +32,10 @@ class QuickThinkGateway
             val questionType: String = "",
             val standardAnswer: String = "",
             val method: String = "",
+            /** 当前答案对应的完整步骤；没有结构化步骤时为空。 */
+            val standardSteps: List<String> = emptyList(),
+            /** 订正后的讲解正文，优先级高于此前步骤与方法。 */
+            val correctedExplanation: String = "",
         )
 
         /**
@@ -50,28 +54,13 @@ class QuickThinkGateway
                     client = client,
                     credentials = credentials,
                     system = system,
-                    user = userPromptOf(input),
+                    user = QuickThinkParse.userPromptOf(input),
                     requestId = requestId,
                     maxTokens = MAX_TOKENS,
                     temperature = TEMPERATURE,
                 )
             return QuickThinkParse.steps(raw)
         }
-
-        /** 拼本次输入。纯文本而不是 JSON：字段少，模型读文本比读嵌套对象更稳。 */
-        internal fun userPromptOf(input: Input): String =
-            buildString {
-                append("科目：").append(input.subject).append('\n')
-                if (input.questionType.isNotBlank()) append("题型：").append(input.questionType).append('\n')
-                append("题干：").append(input.stem).append('\n')
-                if (input.ask.isNotBlank()) append("设问：").append(input.ask).append('\n')
-                if (input.options.isNotEmpty()) {
-                    append("选项：\n")
-                    input.options.forEach { append("- ").append(it).append('\n') }
-                }
-                if (input.standardAnswer.isNotBlank()) append("标准答案：").append(input.standardAnswer).append('\n')
-                if (input.method.isNotBlank()) append("主要方法：").append(input.method).append('\n')
-            }
 
         private fun loadAsset(path: String): String =
             context.assets.open(path).use { stream ->
@@ -96,6 +85,27 @@ class QuickThinkGateway
 object QuickThinkParse {
     private const val MAX_STEPS: Int = 5
     private const val MAX_CHARS: Int = 120
+
+    /** 拼本次输入。纯文本而不是 JSON：字段少，模型读文本比读嵌套对象更稳。 */
+    internal fun userPromptOf(input: QuickThinkGateway.Input): String =
+        buildString {
+            append("科目：").append(input.subject).append('\n')
+            if (input.questionType.isNotBlank()) append("题型：").append(input.questionType).append('\n')
+            append("题干：").append(input.stem).append('\n')
+            if (input.ask.isNotBlank()) append("设问：").append(input.ask).append('\n')
+            if (input.options.isNotEmpty()) {
+                append("选项：\n")
+                input.options.forEach { append("- ").append(it).append('\n') }
+            }
+            if (input.standardAnswer.isNotBlank()) append("标准答案：").append(input.standardAnswer).append('\n')
+            if (input.method.isNotBlank()) append("主要方法：").append(input.method).append('\n')
+            if (input.correctedExplanation.isNotBlank()) {
+                append("最新订正后的完整讲解：\n").append(input.correctedExplanation).append('\n')
+            } else if (input.standardSteps.isNotEmpty()) {
+                append("当前答案的完整步骤：\n")
+                input.standardSteps.forEach { append("- ").append(it).append('\n') }
+            }
+        }
 
     private val json: Json =
         Json {

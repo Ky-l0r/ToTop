@@ -336,6 +336,51 @@ class SolveSessionTest {
         assertEquals("有标题", SolveSession(id = "x", title = "有标题").displayTitle)
     }
 
+    @Test
+    @DisplayName("导入答案在对话中输出完整过程与答案")
+    fun importedSolutionMessageContainsFullProcess() {
+        val text =
+            ImportedSolutionMessage.render(
+                StandardSolution(
+                    steps =
+                        listOf(
+                            SolutionStep(idx = 1, content = "由德布罗意关系列式", why = "动量与波长相关"),
+                            SolutionStep(idx = 2, content = "代入 ${'$'}h${'$'} 与动量，解得波长", why = ""),
+                        ),
+                    finalAnswer = "0.10 m",
+                    method = "德布罗意关系",
+                ),
+            )
+        assertTrue(text.contains("【导入的标准答案】"))
+        assertTrue(text.contains("1. 由德布罗意关系列式"))
+        assertTrue(text.contains("为什么：动量与波长相关"))
+        assertTrue(text.contains("2. 代入 ${'$'}h${'$'} 与动量，解得波长"))
+        assertTrue(text.contains("【答案】0.10 m"))
+    }
+
+    @Test
+    @DisplayName("只有答案的导入不会输出空过程")
+    fun importedAnswerOnlyMessageIsCompact() {
+        val text = ImportedSolutionMessage.render(StandardSolution(finalAnswer = "B"))
+        assertEquals("【导入的标准答案】\n【答案】B", text)
+    }
+
+    @Test
+    @DisplayName("订正后的讲解随会话快照保存")
+    fun correctionContextSurvivesSessionRoundTrip() {
+        val payload =
+            SolutionPayload(
+                questionId = "q-1",
+                subjectCode = "math",
+                stem = "求最小值",
+                finalAnswer = "B",
+                correctionContext = "按新条件先列式，再得到 B",
+            )
+        val decoded = SessionTurns.decodeSolution(SessionTurns.encodeSolution(payload))
+        assertEquals("B", decoded?.finalAnswer)
+        assertEquals("按新条件先列式，再得到 B", decoded?.correctionContext)
+    }
+
     // ---------- 追问上下文 ----------
 
     @Test
