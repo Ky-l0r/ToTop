@@ -39,7 +39,6 @@ object Routes {
     const val SETTINGS = "settings"
 
     // 二级页面（底部栏隐藏）
-    const val REVIEW = "review"
     const val BACKUP = "backup"
 
     /** 陪伴作业：写作业时随手问一句，顺便记着时长；相机求助跳 [SOLVE_NEW]。 */

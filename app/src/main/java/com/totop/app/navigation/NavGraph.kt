@@ -63,7 +63,6 @@ import com.totop.app.ui.hub.HubScreen
 import com.totop.app.ui.knowledge.KnowledgePointDetailScreen
 import com.totop.app.ui.knowledge.KnowledgeScreen
 import com.totop.app.ui.mistakes.MistakesScreen
-import com.totop.app.ui.mistakes.ReviewScreen
 import com.totop.app.ui.practice.PracticePickerScreen
 import com.totop.app.ui.practice.PracticeScreen
 import com.totop.app.ui.reviewmaterial.ReviewMaterialScreen
@@ -467,7 +466,7 @@ fun ToTopNavHost(
             MistakesScreen(
                 // 点一道错题 -> 打开「回顾」页，而不是复习页。
                 //
-                // 旧实现两个入口都跳到 Routes.REVIEW，学生想「看看我当时错在哪」
+                // 旧实现两个入口都跳到复习页，学生想「看看我当时错在哪」
                 // 却被丢进做题流程，这是真机反馈里最直接的一条不满。
                 // 回顾是只读的，复习才是有交互的，两者必须分开。
                 onOpenMistake = { mistakeId -> navController.navigate(Routes.mistakeDetail(mistakeId)) },
@@ -631,10 +630,6 @@ fun ToTopNavHost(
                 questionType = entry.arguments?.getString(Routes.PRACTICE_TYPE_ARG).orEmpty(),
                 useHistory = entry.arguments?.getBoolean(Routes.PRACTICE_HISTORY_ARG) ?: false,
             )
-        }
-
-        composable(route = Routes.REVIEW) {
-            ReviewScreen(onBack = { navController.popBackStack() })
         }
 
         composable(route = Routes.BACKUP) {
