@@ -205,6 +205,23 @@ data class ImportSolutionUi(
 )
 
 /**
+ * 追问订正后「待确认覆写错题本」的界面状态。
+ *
+ * 覆写不可恢复，因此追问解出新过程后先摆给学生看：新答案、过程步数、以及这次的讲解摘要，
+ * 点「覆盖」才真正写库。与 [ImportSolutionUi] 分开是因为来源不同——
+ * 导入的是权威答案，追问的是 AI 改了主意，学生需要看清是哪一种才决定。
+ */
+data class RewriteProposalUi(
+    val visible: Boolean = false,
+    val finalAnswer: String = "",
+    val stepCount: Int = 0,
+    /** 这次新解法的前几步，供确认框预览。 */
+    val preview: List<String> = emptyList(),
+    /** 没解析出过程时的说明；非空表示这次只会改答案。 */
+    val message: String = "",
+)
+
+/**
  * 「考场思维闪记」的界面状态。
  *
  * 独立成一个小状态而不是塞进 SolutionPayload：闪记随时可以重新要一次，

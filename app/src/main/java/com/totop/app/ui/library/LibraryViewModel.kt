@@ -47,7 +47,10 @@ class LibraryViewModel
     ) : ViewModel() {
         val state: StateFlow<LibraryUiState> =
             combine(
-                materials.observeByOrigin(com.totop.app.domain.model.MaterialOrigin.IMPORTED),
+                // 全部显示：0.9 只展示 imported 时，旧入口存的解析（collected）在列表里消失，
+                // 学生以为「以前上传的东西」丢了。数据本来就没删，这里把可见范围放回来，
+                // 每条卡仍带来源标注，学生看得出是哪一类。
+                materials.observeAll(),
                 methodCards.observeAll(),
             ) { items, methods ->
                 if (items.isEmpty() && methods.isEmpty()) {

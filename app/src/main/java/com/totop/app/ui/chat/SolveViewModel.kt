@@ -27,6 +27,7 @@ import com.totop.app.data.repo.SolveSession
 import com.totop.app.data.repo.SolveSessionRepository
 import com.totop.app.domain.model.AiSolvedContent
 import com.totop.app.domain.model.ErrorType
+import com.totop.app.domain.model.FollowUpSolutionDraft
 import com.totop.app.domain.model.HintLog
 import com.totop.app.domain.model.KpointAssignment
 import com.totop.app.domain.model.KpointMethod
@@ -174,6 +175,31 @@ class SolveViewModel
         /** 已读到、待确认的那份标准解答；确认前不落库。 */
         private var pendingImport: com.totop.app.domain.model.StandardSolution? = null
 
+        /**
+         * 追问订正后待确认覆写的那份解答。
+         *
+         * 与 [pendingImport] 分开存：两者的来源语义不同（AI 改主意 vs 权威答案），
+         * 而且追问覆写还要把「这次的讲解」写回会话卡，留着 replyId 才找得到那条消息。
+         */
+        private data class PendingRewrite(
+            val mistakeId: String,
+            /** 新解答；过程来自追问正文（可能有），答案来自订正标记。 */
+            val solution: com.totop.app.domain.model.StandardSolution,
+            /** 本轮订正给出的最终答案，即使没解析出新过程也用它。 */
+            val answer: String,
+            val replyId: String,
+            /** true 表示过程与答案一起覆写；false 表示只拿到答案、保留原过程。 */
+            val fullRewrite: Boolean,
+            /** 新答案与旧答案相同，只重算过一次。 */
+            val unchanged: Boolean,
+        )
+
+        private var pendingRewrite: PendingRewrite? = null
+
+        /** 追问订正的覆写确认框。 */
+        private val _rewriteProposal = MutableStateFlow(RewriteProposalUi())
+        val rewriteProposal: StateFlow<RewriteProposalUi> = _rewriteProposal.asStateFlow()
+
         /** 考场思维闪记：独立于解答卡的一块状态，随时可重新要一次。 */
         private val _quickThink = MutableStateFlow(QuickThinkUi())
         val quickThink: StateFlow<QuickThinkUi> = _quickThink.asStateFlow()
@@ -185,16 +211,6 @@ class SolveViewModel
         /** 生成中的阶段进度（仅 Solving 时有意义）。 */
         private val _stages = MutableStateFlow<List<StageProgress>>(emptyList())
         val stages: StateFlow<List<StageProgress>> = _stages.asStateFlow()
-
-        /**
-         * 当前这道题是否**已被标记为掌握**（题目级 selfMasteredAt）。
-         *
-         * 顶部勾选的颜色只能看它，不能看「有没有解答」：旧实现把「有结构化解答且不在生成中」
-         * 直接当成绿色，于是学生刚看到解答、还没自己重做过一遍，勾选就已经是绿的——
-         * 真机反馈的原话是「我尚未完全掌握时勾选就已变绿」。绿色必须只表示「已经标记过」。
-         */
-        private val _masteredQuestionId = MutableStateFlow<String?>(null)
-        val masteredQuestionId: StateFlow<String?> = _masteredQuestionId.asStateFlow()
 
         /** 流式增量文本（追问时用于实时渲染）。 */
         private val _streamText = MutableStateFlow("")
@@ -326,61 +342,11 @@ class SolveViewModel
                 _stages.value = emptyList()
                 _streamText.value = ""
                 _quickThink.value = QuickThinkUi()
+                _rewriteProposal.value = RewriteProposalUi()
+                pendingRewrite = null
                 lastSentQuestion = null
                 lastFollowUp = null
-                // 重开历史会话时，勾选是否变绿要按题目在库里的真实标记来定，
-                // 不能因为「这条会话里有解答」就变绿。
-                _masteredQuestionId.value =
-                    _messages.value.lastOrNull { it.solution != null }
-                        ?.solution
-                        ?.questionId
-                        ?.takeIf { questionId ->
-                            runCatching { questionRepository.isMastered(questionId) }.getOrDefault(false)
-                        }
             }
-        }
-
-        /**
-         * 顶栏勾选「已理解」：把这道题推到「理解」，然后开下一题。
-         *
-         * 与解答卡「我核对过，一致」走**同一条通道**（[SelfCheckRepository.recordAgreement]）：
-         * 写一条复习记录 + 改状态。旧实现只写 `question.selfMasteredAt`，状态还停在
-         * 「错误/不会」、掌握度也不变，学生勾完回到错题本会发现「跟没勾一样」——
-         * 同一件事两个入口必须产生同一个结果。
-         *
-         * 掌握度仍由复习自评、错题频次、覆盖度推导，勾选只是补上一次「做对了」的自评，
-         * 不做任何机器打分（口径见 docs/需求定稿-0.5.0.md）。
-         */
-        fun markMasteredAndNext() {
-            val solution = latestSolution()
-            val questionId = solution?.questionId
-            val mistakeId = solution?.mistakeId
-            if (questionId != null) {
-                viewModelScope.launch {
-                    // 同一天重复勾选不重复计入（recordAgreement 内部按 source+日期幂等）
-                    val recorded =
-                        if (mistakeId.isNullOrBlank()) {
-                            false
-                        } else {
-                            runCatching { selfCheckRepository.recordAgreement(mistakeId) }.getOrDefault(false)
-                        }
-                    runCatching {
-                        questionRepository.markMastered(questionId, System.currentTimeMillis())
-                    }.onSuccess { hit ->
-                        // 只有真的写进库才算标记成功：题目可能已被删除，勾选不能显示成绿
-                        if (hit) _masteredQuestionId.value = questionId
-                    }.onFailure { failure ->
-                        showToast("标记失败：" + (failure.message ?: "未知原因"))
-                    }
-                    if (recorded) {
-                        showToast("已记为「理解」，今天计入一次复习")
-                    } else {
-                        // 没有错题记录、或今天已经记过一次：仍然给一句收尾，不要静默
-                        showToast(com.totop.app.util.CopyDeck.encouragement(appContext))
-                    }
-                }
-            }
-            startNewSession()
         }
 
         /**
@@ -408,10 +374,10 @@ class SolveViewModel
             _stages.value = emptyList()
             _streamText.value = ""
             _quickThink.value = QuickThinkUi()
+            _rewriteProposal.value = RewriteProposalUi()
+            pendingRewrite = null
             lastSentQuestion = null
             lastFollowUp = null
-            // 新会话没有题目，勾选必须回到中性色，不能把上一题的「已掌握」带过来
-            _masteredQuestionId.value = null
             viewModelScope.launch {
                 if (currentId != null) {
                     runCatching { sessionRepository.setArchived(currentId, true) }
@@ -1438,20 +1404,6 @@ class SolveViewModel
             verifiedOnly: Boolean = false,
         ) {
             val payload = latestSolution() ?: return
-            if (payload.finalAnswer.trim() == answer.trim()) {
-                // 重算后结论没变也要给回执：学生质疑过，就该看到「确实核对过了」，
-                // 否则他会以为 AI 只是把原答案又抄了一遍。
-                if (verifiedOnly) {
-                    val mistakeId = payload.mistakeId
-                    if (!mistakeId.isNullOrBlank()) {
-                        applyCorrectionToCards(mistakeId = mistakeId, answer = answer, replyId = replyId)
-                    }
-                    updateMessage(replyId) {
-                        it.copy(correctionNote = "已按你说的重算，结论没变：" + answer)
-                    }
-                }
-                return
-            }
             val mistakeId = payload.mistakeId
             if (mistakeId.isNullOrBlank()) {
                 updateMessage(replyId) {
@@ -1459,25 +1411,106 @@ class SolveViewModel
                 }
                 return
             }
-            val solution = SolutionMapper.toContent(payload).standardSolution
-            val updated =
-                runCatching {
-                    mistakeRepository.applyCorrection(
-                        mistakeId = mistakeId,
-                        finalAnswer = answer,
-                        solution = solution,
-                    )
-                }.getOrNull() ?: false
-            if (!updated) {
-                updateMessage(replyId) {
-                    it.copy(correctionNote = "这次订正没能写进错题本，可以到错题详情页手动核对")
+            // 新解法来自这一轮追问的正文：它是学生引导后 AI 重新推出来的过程，
+            // 而 stale 的 payload.steps 是拍题时的旧解答——不能用旧过程去覆盖错题本。
+            val explanation = _messages.value.firstOrNull { it.id == replyId }?.text.orEmpty()
+            val drafted =
+                FollowUpSolutionDraft.build(
+                    text = explanation,
+                    answer = answer,
+                    method = payload.method,
+                    hasMarker = true,
+                )
+            pendingRewrite =
+                PendingRewrite(
+                    mistakeId = mistakeId,
+                    solution = drafted ?: SolutionMapper.toContent(payload).standardSolution,
+                    answer = answer,
+                    replyId = replyId,
+                    fullRewrite = drafted != null,
+                    unchanged = verifiedOnly || payload.finalAnswer.trim() == answer.trim(),
+                )
+            // 覆写不可恢复，且这次可能是 AI 改了主意：先摆给学生确认，确认前不写库。
+            _rewriteProposal.value =
+                RewriteProposalUi(
+                    visible = true,
+                    finalAnswer = answer,
+                    stepCount = drafted?.steps?.size ?: 0,
+                    preview = drafted?.steps?.take(REWRITE_PREVIEW_STEPS)?.map { it.content } ?: emptyList(),
+                    message =
+                        if (drafted == null) {
+                            "这一轮没解析出新的解题过程，确认后只会把答案改成「" + answer + "」，原来的步骤保留。"
+                        } else {
+                            ""
+                        },
+                )
+        }
+
+        /** 学生确认用追问解出的新过程与答案覆盖错题本。 */
+        fun confirmRewrite() {
+            val pending = pendingRewrite ?: return
+            pendingRewrite = null
+            _rewriteProposal.value = RewriteProposalUi()
+            val solution = pending.solution.copy(finalAnswer = pending.answer)
+            viewModelScope.launch {
+                val updated =
+                    if (pending.fullRewrite) {
+                        runCatching {
+                            selfCheckRepository.rewriteSolution(
+                                mistakeId = pending.mistakeId,
+                                solution = solution,
+                                source = com.totop.app.domain.model.SolutionSource.FOLLOWUP,
+                            )
+                        }.getOrDefault(false)
+                    } else {
+                        runCatching {
+                            mistakeRepository.applyCorrection(
+                                mistakeId = pending.mistakeId,
+                                finalAnswer = pending.answer,
+                                solution = solution,
+                            )
+                        }.getOrDefault(false)
+                    }
+                if (!updated) {
+                    updateMessage(pending.replyId) {
+                        it.copy(correctionNote = "没能写进错题本，这道题可能已被删除")
+                    }
+                    return@launch
                 }
-                return
+                applyCorrectionToCards(
+                    mistakeId = pending.mistakeId,
+                    answer = solution.finalAnswer,
+                    replyId = pending.replyId,
+                    steps =
+                        if (pending.fullRewrite) {
+                            solution.steps.map { step ->
+                                SolutionStepView(idx = step.idx, content = step.content, why = step.why)
+                            }
+                        } else {
+                            null
+                        },
+                    method = if (pending.fullRewrite) solution.method else "",
+                )
+                updateMessage(pending.replyId) {
+                    it.copy(
+                        correctionNote =
+                            if (pending.unchanged) {
+                                "已按你说的重算，结论没变：" + solution.finalAnswer
+                            } else {
+                                "已把订正的过程与答案写进错题本 · 新答案：" + solution.finalAnswer
+                            },
+                    )
+                }
             }
-            // 界面上的卡片同步改：同一个屏幕上不能同时出现新旧两个答案
-            applyCorrectionToCards(mistakeId = mistakeId, answer = answer, replyId = replyId)
-            updateMessage(replyId) {
-                it.copy(correctionNote = "已把订正写进错题本 · 新答案：" + answer)
+        }
+
+        /** 学生取消覆写：错题本保持原样，气泡上给一句明确回执。 */
+        fun dismissRewrite() {
+            val pending = pendingRewrite ?: return
+            pendingRewrite = null
+            _rewriteProposal.value = RewriteProposalUi()
+            updateMessage(pending.replyId) {
+                it.copy(correctionNote = "已取消覆盖，错题本保持原来的解答")
             }
         }
 
@@ -1627,8 +1660,6 @@ class SolveViewModel
                     pages = displayPages,
                     createdAtUtc = System.currentTimeMillis(),
                 )
-            // 新的一道题：上一题是否「已掌握」不能顺延到这一题上
-            _masteredQuestionId.value = null
             val replyId = UUID.randomUUID().toString()
             val replyMessage =
                 ConversationMessage(
@@ -2043,18 +2074,32 @@ class SolveViewModel
          *
          * 追问回复本身没有结构化解题卡，按回复 ID 更新会漏掉真正的解答卡；
          * 按错题 ID 找到卡片后再更新，答案与闪记输入才不会分叉。
+         *
+         * 过程覆写时 [steps] 非空：卡片步骤必须跟错题本一起换，否则学生回头看卡片
+         * 仍是旧过程，点「看标准解法」又从旧步骤取上下文，等于白覆写。
          */
         private fun applyCorrectionToCards(
             mistakeId: String,
             answer: String,
             replyId: String,
+            steps: List<SolutionStepView>? = null,
+            method: String = "",
         ) {
             val explanation = _messages.value.firstOrNull { it.id == replyId }?.text.orEmpty()
             _messages.update { list ->
                 list.map { message ->
                     val current = message.solution
                     if (current != null && current.mistakeId == mistakeId) {
-                        message.copy(solution = current.copy(finalAnswer = answer, correctionContext = explanation))
+                        message.copy(
+                            solution =
+                                current.copy(
+                                    finalAnswer = answer,
+                                    correctionContext = explanation,
+                                    steps = steps ?: current.steps,
+                                    method = method.ifBlank { current.method },
+                                    fullSolutionRevealed = true,
+                                ),
+                        )
                     } else {
                         message
                     }
@@ -2349,6 +2394,9 @@ class SolveViewModel
 
             /** 单条历史消息的字符上限，防止某个超长回答把预算吃光。 */
             const val FOLLOW_UP_TURN_MAX_CHARS: Int = 400
+
+            /** 覆写确认框里预览几步：够学生判断「是不是新解法」即可。 */
+            const val REWRITE_PREVIEW_STEPS: Int = 3
 
             /** 阶段 A 报告的「卷面上确实写了东西」的两种取值（none 不算）。 */
             val HANDWRITING_WITH_WORK: Set<String> = setOf("partial", "full")

@@ -28,7 +28,6 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
@@ -75,6 +74,7 @@ import com.totop.app.ui.chat.ConversationMessage
 import com.totop.app.ui.chat.ImportSolutionUi
 import com.totop.app.ui.chat.ModeMeta
 import com.totop.app.ui.chat.QuickThinkUi
+import com.totop.app.ui.chat.RewriteProposalUi
 import com.totop.app.ui.chat.SolveDraft
 import com.totop.app.ui.common.HoldToTalk
 import com.totop.app.ui.common.VoiceCapturePanel
@@ -128,7 +128,6 @@ fun SolveConversationScreen(
     onOpenSettings: () -> Unit,
     onRetry: () -> Unit,
     onStartNewSession: () -> Unit,
-    onMastered: () -> Unit,
     onOpenSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
     onSetMode: (TeachingMode) -> Unit,
@@ -146,8 +145,10 @@ fun SolveConversationScreen(
     onImportSolution: () -> Unit = {},
     onConfirmImport: () -> Unit = {},
     onDismissImport: () -> Unit = {},
-    /** 当前这道题是否已经被标记为「已掌握」；顶部勾选只有它为真时才变绿。 */
-    masteredQuestionId: String? = null,
+    /** 追问订正：解出新过程后弹确认框，确认才覆写错题本。 */
+    rewriteProposal: RewriteProposalUi = RewriteProposalUi(),
+    onConfirmRewrite: () -> Unit = {},
+    onDismissRewrite: () -> Unit = {},
     /** 生成期间的状态文案（当前阶段），用于「AI 正在思考」占位。 */
     thinkingHint: String = "",
     onNotice: (String) -> Unit = {},
@@ -168,43 +169,10 @@ fun SolveConversationScreen(
         if (count > 0) listState.animateScrollToItem(count - 1)
     }
 
-    // 「已掌握」的可用条件：这道题已经有结构化解答，且当前不在生成中。
-    //
-    // 旧实现还要求「最后一条消息是正常结束的 AI 回复」，于是最后一条若是
-    // 一次追问的提示、或流式标记因为断网没有回落，勾选键就一直是灰的——
-    // 学生看到的是一个按了没反应的按钮（真机反馈的原话）。
-    // 现在只拦「真的还没有解答」和「正在生成」两种情况，
-    // 且按钮始终可点，点不动时给一句说明，而不是静默失效。
-    val canFinish = messages.any { it.solution != null } && !isSolving
-
-    // 绿色只能表示「这道题已经标记过掌握」，不能表示「可以标记」。
-    //
-    // 旧实现直接用 canFinish 决定颜色：拿到解答就变绿，学生还没自己重做一遍，
-    // 看到的就是「我还没掌握，勾选已经是绿的」。现在分成三档：
-    // 已标记 -> 绿；有解答可标记 -> 主色（提示这里能点）；其余 -> 中性灰。
-    val currentQuestionId = messages.lastOrNull { it.solution != null }?.solution?.questionId
-    val mastered = masteredQuestionId != null && masteredQuestionId == currentQuestionId
-
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize().background(Tokens.Background)) {
             ConversationTopBar(
                 title = sessions.firstOrNull { it.id == currentSessionId }?.displayTitle ?: "拍题答疑",
-                masteredEnabled = canFinish,
-                mastered = mastered,
-                // 不可用时也要有反馈：灰按钮点了什么都不发生，是「点击无响应」的直接来源。
-                onMastered = {
-                    if (canFinish) {
-                        onMastered()
-                    } else {
-                        onNotice(
-                            if (isSolving) {
-                                "还在生成解答，答完就能标记「理解」"
-                            } else {
-                                "这道题还没有解答，拍一张或写一句话先问一问"
-                            },
-                        )
-                    }
-                },
                 onOpenHistory = { historyOpen = true },
                 onStartNewSession = onStartNewSession,
             )
@@ -270,6 +238,14 @@ fun SolveConversationScreen(
             )
         }
 
+        if (rewriteProposal.visible) {
+            RewriteProposalDialog(
+                state = rewriteProposal,
+                onConfirm = onConfirmRewrite,
+                onDismiss = onDismissRewrite,
+            )
+        }
+
         // 页面级公式渲染宿主：WebView 必须先 attach 到窗口，取像素才可靠。
         // 不在这里放时，靠每条公式自己兜底挂载——而兜底宿主挂在消息项内部，
         // 列表回收那一项后宿主随之 detach，后面的公式于是全部渲染失败（表现为一片空白）。
@@ -281,9 +257,6 @@ fun SolveConversationScreen(
 @Composable
 private fun ConversationTopBar(
     title: String,
-    masteredEnabled: Boolean,
-    mastered: Boolean,
-    onMastered: () -> Unit,
     onOpenHistory: () -> Unit,
     onStartNewSession: () -> Unit,
 ) {
@@ -311,27 +284,6 @@ private fun ConversationTopBar(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(start = 2.dp),
         )
-        // 「已掌握」放在新建对话左边：答完题之后，这是一个比「再开一条」更有意义的动作，
-        // 但它的优先级不该高过换题，所以用图标而不是按钮。
-        // 始终 enabled：不可用时由上层弹一句说明，而不是让按钮变成灰的、点了没反应。
-        IconButton(onClick = onMastered) {
-            Icon(
-                imageVector = Icons.Filled.CheckCircle,
-                contentDescription =
-                    when {
-                        mastered -> "这道题已标记为理解"
-                        masteredEnabled -> "标记这道题为理解，并开下一题"
-                        else -> "这道题还没有解答，暂时不能标记"
-                    },
-                tint =
-                    when {
-                        mastered -> Tokens.Success
-                        // 可标记但还没标记：用主色提示「这里能点」，绿色留给真正标记过的题
-                        masteredEnabled -> Tokens.Primary
-                        else -> Tokens.OutlineStrong
-                    },
-            )
-        }
         IconButton(onClick = onStartNewSession) {
             Icon(Icons.Filled.Add, contentDescription = "开始新对话", tint = Tokens.Primary)
         }
@@ -1052,5 +1004,60 @@ private fun ImportSolutionDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(if (state.loading) "取消" else "算了") }
         },
+    )
+}
+
+/**
+ * 追问订正的覆写确认框。
+ *
+ * 覆写不可恢复，所以每次都要问一遍，不做「本会话已确认」的折叠：
+ * 这次是 AI 在学生引导下改了主意，与「导入标准答案」那种权威来源不同，
+ * 学生必须看清新答案与新过程才决定要不要覆盖。
+ */
+@Composable
+private fun RewriteProposalDialog(
+    state: RewriteProposalUi,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("用这次的解法覆盖错题本？") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "新答案：" + state.finalAnswer.ifBlank { "（这一轮没给出答案）" },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (state.stepCount > 0) {
+                    Text(
+                        text = "新过程 " + state.stepCount + " 步：",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Tokens.OnSurfaceVariant,
+                    )
+                    state.preview.forEachIndexed { index, step ->
+                        Text(
+                            text = (index + 1).toString() + ". " + step,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                        )
+                    }
+                }
+                if (state.message.isNotBlank()) {
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Tokens.OnSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = "覆盖后会替换原来的过程与答案，不可恢复。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Tokens.OnSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("覆盖") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("不覆盖") } },
     )
 }

@@ -1,6 +1,7 @@
 package com.totop.app.ui.library
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,7 +75,9 @@ fun LibraryScreen(
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    var opened by remember { mutableStateOf<LearnedMaterial?>(null) }
+    // 两类卡都能点开：以前只有解析原文能开，方法卡点了没反应，学生以为「上传的东西点不开」。
+    var openedMaterial by remember { mutableStateOf<LearnedMaterial?>(null) }
+    var openedMethod by remember { mutableStateOf<KpointMethod?>(null) }
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -100,7 +103,11 @@ fun LibraryScreen(
                         if (current.methods.isNotEmpty()) {
                             item { SectionTitle("按知识点归纳的通用解法", current.methods.size) }
                             items(current.methods, key = { "method-" + it.id }) { method ->
-                                MethodCard(item = method, onDelete = { viewModel.deleteMethod(method.id) })
+                                MethodCard(
+                                    item = method,
+                                    onOpen = { openedMethod = method },
+                                    onDelete = { viewModel.deleteMethod(method.id) },
+                                )
                             }
                         }
                         if (current.items.isNotEmpty()) {
@@ -113,7 +120,7 @@ fun LibraryScreen(
                             items(current.items, key = { it.id }) { item ->
                                 MaterialCard(
                                     item = item,
-                                    onOpen = { opened = item },
+                                    onOpen = { openedMaterial = item },
                                     onDelete = { viewModel.delete(item.id) },
                                 )
                             }
@@ -123,8 +130,11 @@ fun LibraryScreen(
         }
     }
 
-    opened?.let { item ->
-        MaterialDetailDialog(item = item, onDismiss = { opened = null })
+    openedMaterial?.let { item ->
+        MaterialDetailDialog(item = item, onDismiss = { openedMaterial = null })
+    }
+    openedMethod?.let { method ->
+        MethodDetailDialog(method = method, onDismiss = { openedMethod = null })
     }
 }
 
@@ -169,12 +179,13 @@ private fun SectionTitle(
 /**
  * 一张通用解法卡。
  *
- * 只展示骨架（前几步 + 适用条件 + 被验证次数），不展开全文：
- * 卡片是用来「确认这个知识点我有没有一条靠谱的路」的，不是用来读解析的。
+ * 列表里只展示骨架（前几步 + 适用条件 + 被验证次数）；点开看完整步骤与易错。
+ * 旧版卡片不可点，「另有 N 步」那行字学生点了没反应，以为自己上传的东西打不开。
  */
 @Composable
 private fun MethodCard(
     item: KpointMethod,
+    onOpen: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Column(
@@ -183,6 +194,7 @@ private fun MethodCard(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(Tokens.Surface)
+                .clickable(onClick = onOpen)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -434,6 +446,62 @@ private fun MaterialDetailDialog(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = "别人的解析可能有错。解题时它只作为参考，不会覆盖模型自己的推导。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Tokens.OnSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("关闭") }
+            }
+        }
+    }
+}
+
+/**
+ * 方法卡详情：点开看完整的步骤骨架、适用条件与易错。
+ *
+ * 与方法卡列表的分工：列表是「这类题我有没有一条路」，详情是「这条路具体怎么走」。
+ */
+@Composable
+private fun MethodDetailDialog(
+    method: KpointMethod,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(Tokens.RadiusLarge),
+            color = Tokens.Surface,
+            modifier = Modifier.fillMaxWidth().heightIn(max = 620.dp),
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+            ) {
+                Text(
+                    text = method.kpointName + " · " + method.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Tokens.OnSurface,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text =
+                        "由 " + method.sampleCount + " 道同类题归纳，最近一题：" +
+                            method.lastTitle.ifBlank { "（未记录）" },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Tokens.OnSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                if (method.applicable.isNotBlank()) {
+                    DetailField("适用条件", method.applicable)
+                }
+                DetailList("通用步骤", method.keySteps)
+                DetailList("常见卡点", method.pitfalls)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "这是从同类题归纳的骨架，仅供参考，不是本题的标准答案。",
                     style = MaterialTheme.typography.labelSmall,
                     color = Tokens.OnSurfaceVariant,
                 )

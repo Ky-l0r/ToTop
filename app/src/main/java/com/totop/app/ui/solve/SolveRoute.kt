@@ -65,9 +65,9 @@ fun SolveRoute(
     val currentSessionId by viewModel.sessionId.collectAsStateWithLifecycle()
     val quickThink by viewModel.quickThink.collectAsStateWithLifecycle()
     val importSolution by viewModel.importSolution.collectAsStateWithLifecycle()
+    val rewriteProposal by viewModel.rewriteProposal.collectAsStateWithLifecycle()
     val toast by viewModel.toast.collectAsStateWithLifecycle()
     val stages by viewModel.stages.collectAsStateWithLifecycle()
-    val masteredQuestionId by viewModel.masteredQuestionId.collectAsStateWithLifecycle()
     // 「AI 正在思考 · 独立求解」这类状态行：只暴露阶段名，不暴露模型原始输出。
     val thinkingHint =
         stages.firstOrNull { it.status == com.totop.app.ui.chat.StageStatus.RUNNING }?.label.orEmpty()
@@ -222,9 +222,6 @@ fun SolveRoute(
         onOpenSettings = onOpenSettings,
         onRetry = viewModel::retry,
         onStartNewSession = viewModel::startNewSession,
-        // 「已掌握」= 标记这道题 + 归档当前会话 + 开一条干净的对话。
-        // 只写题目级标记，不动掌握度公式（口径见 docs/需求定稿-0.5.0.md）。
-        onMastered = { viewModel.markMasteredAndNext() },
         onOpenSession = viewModel::openSession,
         onDeleteSession = viewModel::deleteSession,
         onSetMode = viewModel::setMode,
@@ -239,7 +236,9 @@ fun SolveRoute(
         onImportSolution = pickSolutionImage,
         onConfirmImport = viewModel::confirmImportSolution,
         onDismissImport = viewModel::dismissImportSolution,
-        masteredQuestionId = masteredQuestionId,
+        rewriteProposal = rewriteProposal,
+        onConfirmRewrite = viewModel::confirmRewrite,
+        onDismissRewrite = viewModel::dismissRewrite,
         thinkingHint = thinkingHint,
         onNotice = viewModel::showToast,
         message = toast,
