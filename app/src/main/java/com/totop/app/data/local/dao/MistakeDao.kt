@@ -157,6 +157,13 @@ interface MistakeDao {
     @Query("DELETE FROM mistake_kpoint WHERE mistakeId = :mistakeId")
     suspend fun deleteKpointLinksOfMistake(mistakeId: String)
 
+    /** 改科后清理某道题所有错题记录的旧知识点归属。 */
+    @Query(
+        "DELETE FROM mistake_kpoint WHERE mistakeId IN " +
+            "(SELECT id FROM mistake_record WHERE questionId = :questionId)",
+    )
+    suspend fun deleteKpointLinksOfQuestion(questionId: String)
+
     @Query("DELETE FROM mistake_kpoint WHERE mistakeId = :mistakeId AND kpointId = :kpointId")
     suspend fun deleteKpointLink(
         mistakeId: String,
@@ -239,6 +246,33 @@ interface MistakeDao {
     )
     suspend fun countBySubject(subject: String): Int
 
+    /**
+     * 指定科目去重后的错题数。
+     *
+     * 复习资料按「道」取材：同一道题若有多条错题记录，只算一道并取最新记录。
+     */
+    @Query(
+        "SELECT COUNT(DISTINCT mr.questionId) FROM mistake_record AS mr " +
+            "INNER JOIN question AS q ON q.id = mr.questionId " +
+            "WHERE q.subject = :subject",
+    )
+    suspend fun countDistinctBySubject(subject: String): Int
+
+    /**
+     * 指定科目下与错题关联的知识点统计。
+     *
+     * 只返回有错题证据的知识点，避免从未练过、掌握度为 0 的节点挤占复习重点。
+     */
+    @Query(
+        "SELECT mk.kpointId AS kpointId, COUNT(*) AS total, MAX(mr.createdAt) AS lastMistakeAt " +
+            "FROM mistake_kpoint AS mk " +
+            "INNER JOIN mistake_record AS mr ON mr.id = mk.mistakeId " +
+            "INNER JOIN question AS q ON q.id = mr.questionId " +
+            "WHERE q.subject = :subject " +
+            "GROUP BY mk.kpointId ORDER BY total DESC, lastMistakeAt DESC",
+    )
+    suspend fun kpointStatsBySubject(subject: String): List<SubjectKpointStat>
+
     /** 指定科目的错题分页。 */
     @Query(
         "SELECT mr.* FROM mistake_record AS mr " +
@@ -271,3 +305,10 @@ data class ErrorTypeCount(val errorType: String, val total: Int)
 
 /** 知识点错题计数投影。 */
 data class KpointMistakeCount(val kpointId: String, val total: Int)
+
+/** 指定科目下某个知识点的错题统计。 */
+data class SubjectKpointStat(
+    val kpointId: String,
+    val total: Int,
+    val lastMistakeAt: Long,
+)

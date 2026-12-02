@@ -687,5 +687,34 @@
     "pitfalls": [
       "设计步骤顺序乱"
     ]
+  },
+  {
+    "id": "KP_TECHNOLOGY_0052",
+    "name": "正投影与三视图",
+    "subject": "technology",
+    "parentId": "KP_TECHNOLOGY_0032",
+    "chapter": "通用技术·结构与设计",
+    "orderIndex": 6,
+    "definition": "正投影的基本规律，以及主视图、左视图、俯视图的投影关系与画法。",
+    "commonApproach": "先确定观察方向，再按“长对正、高平齐、宽相等”逐视图对应轮廓线；不可见轮廓用虚线。",
+    "pitfalls": [
+      "三视图方向对应错",
+      "漏画不可见轮廓线",
+      "把轴测图直接当成三视图"
+    ]
+  },
+  {
+    "id": "KP_TECHNOLOGY_0053",
+    "name": "视图识读与补画",
+    "subject": "technology",
+    "parentId": "KP_TECHNOLOGY_0032",
+    "chapter": "通用技术·结构与设计",
+    "orderIndex": 7,
+    "definition": "根据轴测图或已知视图补画缺失视图，判断对应几何体的结构。",
+    "commonApproach": "先由已知视图还原几何体，再逐条投影补线；补画后用三个视图互相校验长、高、宽关系。",
+    "pitfalls": [
+      "几何体还原错",
+      "补线后未用第三视图校验"
+    ]
   }
 ]

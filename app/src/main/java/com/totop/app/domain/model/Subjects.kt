@@ -33,6 +33,9 @@ object Subjects {
     /** 兜底科目代码：模型给了识别不了的科目时用它，而不是硬塞进数学。 */
     const val GENERAL: String = "general"
 
+    /** 技术科目代码（信息技术与通用技术）。 */
+    const val TECHNOLOGY: String = "technology"
+
     /** 科目代码 -> 中文名。顺序即展示顺序，便于直接转列表。 */
     private val LABELS: Map<String, String> =
         linkedMapOf(

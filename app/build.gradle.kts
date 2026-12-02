@@ -93,8 +93,8 @@ android {
         // 0.9.4：首页信息架构改为学情优先，移除已下线复习功能的待复习展示。
         // 0.9.5：复习页整块删除（路由、页面、网关、模型与测试），时钟绑定迁出。
         // 0.9.6：公式按内容宽度测量并补齐最终答案渲染；精简拍题入口，导入答案回显过程，订正后刷新闪记。
-        versionCode = 18
-        versionName = "0.9.6"
+        versionCode = 19
+        versionName = "0.9.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }

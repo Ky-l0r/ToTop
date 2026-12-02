@@ -94,4 +94,16 @@ interface QuestionDao {
         id: String,
         atUtc: Long,
     ): Int
+
+    /**
+     * 人工修正题目科目。
+     *
+     * 科目只存这一处：错题表通过 JOIN 读取，因此改这里即可同步错题本、统计和复习资料。
+     * 只更新 subject，不动题干、答案、图片和掌握度时间。
+     */
+    @Query("UPDATE question SET subject = :subject WHERE id = :id")
+    suspend fun updateSubject(
+        id: String,
+        subject: String,
+    ): Int
 }

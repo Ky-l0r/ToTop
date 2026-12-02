@@ -2,13 +2,23 @@ package com.totop.app.ui.mistakes
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.totop.app.data.prefs.SecretStore
+import com.totop.app.data.remote.AiGateway
+import com.totop.app.data.remote.CandidateKpoint
+import com.totop.app.data.remote.assignKpointsOnly
+import com.totop.app.domain.model.AiQuestion
+import com.totop.app.domain.model.AiSolutionStep
+import com.totop.app.domain.model.AiStandardSolution
 import com.totop.app.domain.model.MistakeStatus
+import com.totop.app.domain.model.Subjects
+import com.totop.app.ui.chat.KpointCandidates
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.UUID
 import javax.inject.Inject
 
 /** 错题回顾页的状态。 */
@@ -19,6 +29,12 @@ data class MistakeDetailState(
     val deleted: Boolean = false,
     /** 当前状态（不会 / 错误 / 存疑 / 理解），详情页可改。 */
     val status: MistakeStatus = MistakeStatus.DEFAULT,
+    /** 操作反馈（改科成功、知识点重匹配失败等）。 */
+    val message: String? = null,
+    /** 正在保存科目。 */
+    val savingSubject: Boolean = false,
+    /** 正在调用模型重新匹配知识点。 */
+    val rematchingKpoints: Boolean = false,
 ) {
     /** 是否真的找不到这道题（区别于「加载中」与「读取失败」）。 */
     val notFound: Boolean get() = !loading && detail == null && errorMessage == null
@@ -41,6 +57,10 @@ class MistakeDetailViewModel
         private val detailGateway: MistakeDetailGateway,
         private val mistakeRepository: com.totop.app.data.repo.MistakeRepository,
         private val masteryRecorder: com.totop.app.data.repo.MasteryRecorder,
+        private val questionRepository: com.totop.app.data.repo.QuestionRepository,
+        private val secretStore: SecretStore,
+        private val aiGateway: AiGateway,
+        private val knowledgeCatalog: com.totop.app.ui.chat.KnowledgeCatalogReader,
     ) : ViewModel() {
         private val _state = MutableStateFlow(MistakeDetailState())
         val state: StateFlow<MistakeDetailState> = _state.asStateFlow()
@@ -95,6 +115,160 @@ class MistakeDetailViewModel
                     _state.value = _state.value.copy(status = status)
                 } else {
                     _state.value = _state.value.copy(errorMessage = "状态没改成功，可以再点一次")
+                }
+            }
+        }
+
+        /**
+         * 人工修正科目。
+         *
+         * 只改 question.subject 并清掉旧科目的知识点关联；不自动调用模型。
+         * 知识点重新匹配是下面的独立操作，必须由用户再次确认。
+         */
+        fun updateSubject(
+            subjectCode: String,
+            onDone: () -> Unit = {},
+        ) {
+            val detail = _state.value.detail ?: return
+            if (_state.value.savingSubject) return
+            val normalized = Subjects.normalize(subjectCode)
+            if (normalized == detail.subject) {
+                onDone()
+                return
+            }
+            _state.value = _state.value.copy(savingSubject = true, message = null)
+            viewModelScope.launch {
+                try {
+                    val updated = questionRepository.updateSubject(detail.questionId, normalized)
+                    if (!updated) {
+                        _state.value =
+                            _state.value.copy(
+                                savingSubject = false,
+                                message = "科目没有保存成功，这道题可能已不存在。",
+                            )
+                        return@launch
+                    }
+                    val oldKpoints = mistakeRepository.detachKpointsOfQuestion(detail.questionId)
+                    if (oldKpoints.isNotEmpty()) {
+                        runCatching { masteryRecorder.recompute(oldKpoints) }
+                    }
+                    _state.value =
+                        _state.value.copy(
+                            savingSubject = false,
+                            detail = detail.copy(subject = normalized, kpointNames = emptyList()),
+                            message =
+                                "科目已改为" + Subjects.label(normalized) +
+                                    "，后续复习资料会按新科目取材。",
+                        )
+                    onDone()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (throwable: Throwable) {
+                    _state.value =
+                        _state.value.copy(
+                            savingSubject = false,
+                            message = "修改科目失败：" + (throwable.message ?: "未知原因"),
+                        )
+                }
+            }
+        }
+
+        /**
+         * 用户确认后重新匹配当前科目的知识点。
+         *
+         * 这是唯一会在改科后发起模型调用的入口：不重跑答案与错因，只重跑知识点归属。
+         */
+        fun rematchKpoints() {
+            val detail = _state.value.detail ?: return
+            if (_state.value.rematchingKpoints) return
+            _state.value = _state.value.copy(rematchingKpoints = true, message = null)
+            viewModelScope.launch {
+                try {
+                    val credentials = secretStore.read()
+                    if (!credentials.canCall) {
+                        _state.value =
+                            _state.value.copy(
+                                rematchingKpoints = false,
+                                message = "还没配置模型，无法重新匹配知识点。",
+                            )
+                        return@launch
+                    }
+                    val subject = Subjects.normalize(detail.subject)
+                    val points = knowledgeCatalog.allPoints()
+                    val candidates =
+                        KpointCandidates.pick(
+                            points = points,
+                            haystack = detail.stemText + "\n" + detail.ask,
+                            subject = subject,
+                        )
+                    if (candidates.isEmpty()) {
+                        _state.value =
+                            _state.value.copy(
+                                rematchingKpoints = false,
+                                message = "该科目暂无可用知识点，暂时无法重新匹配。",
+                            )
+                        return@launch
+                    }
+                    val assignments =
+                        aiGateway.assignKpointsOnly(
+                            credentials = credentials,
+                            question =
+                                AiQuestion(
+                                    subject = subject,
+                                    grade = detail.grade,
+                                    stem = detail.stemText,
+                                    known = detail.known,
+                                    ask = detail.ask,
+                                    options = detail.options,
+                                ),
+                            standardSolution =
+                                AiStandardSolution(
+                                    steps =
+                                        detail.steps.map { step ->
+                                            AiSolutionStep(idx = step.idx, content = step.content, why = step.why)
+                                        },
+                                    finalAnswer = detail.finalAnswer,
+                                    method = detail.method,
+                                ),
+                            candidates =
+                                candidates.map { candidate ->
+                                    CandidateKpoint(
+                                        id = candidate.id,
+                                        name = candidate.name,
+                                        chapter = candidate.chapter,
+                                        subject = subject,
+                                    )
+                                },
+                            requestId = UUID.randomUUID().toString(),
+                        )
+                    if (assignments.isEmpty()) {
+                        _state.value =
+                            _state.value.copy(
+                                rematchingKpoints = false,
+                                message = "模型没有匹配到合适知识点，本题暂时保持未分配。",
+                            )
+                        return@launch
+                    }
+                    mistakeRepository.updateKpoints(
+                        mistakeId = detail.mistakeId,
+                        assignments = assignments,
+                    )
+                    masteryRecorder.recompute(assignments.map { it.kpointId })
+                    val refreshed = detailGateway.detail(detail.mistakeId) ?: detail
+                    _state.value =
+                        _state.value.copy(
+                            rematchingKpoints = false,
+                            detail = refreshed,
+                            message = "已重新匹配 " + assignments.size + " 个知识点。",
+                        )
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (throwable: Throwable) {
+                    _state.value =
+                        _state.value.copy(
+                            rematchingKpoints = false,
+                            message = "重新匹配失败：" + (throwable.message ?: "未知原因"),
+                        )
                 }
             }
         }

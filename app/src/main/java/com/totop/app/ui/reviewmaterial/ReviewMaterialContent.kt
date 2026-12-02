@@ -128,9 +128,9 @@ fun MaterialContent(
         Spacer(Modifier.height(8.dp))
         Text(
             text =
-                "PDF 按 A4 排版，自动压到 " + ReviewMaterialPdfWriter.MAX_PAGES + " 页以内" +
-                    "（双面打印最多 " + ReviewMaterialPdfWriter.MAX_PAGES / 2 + " 张），" +
-                    "保存到手机的「下载/ToTop」文件夹；也可以点「分享 / 打印」直接发给打印机 App。",
+                "PDF 按 A4 排版，目标是 " + ReviewMaterialPdfWriter.MAX_PAGES + " 页以内；" +
+                    "内容较多时优先保留完整可读，不裁切或遮挡。" +
+                    "保存到手机的「下载/ToTop」文件夹，黑白打印也能看清层级；也可以点「分享 / 打印」直接发给打印机 App。",
             style = MaterialTheme.typography.labelSmall,
             color = Tokens.OnSurfaceVariant,
         )
@@ -145,12 +145,24 @@ fun MaterialContent(
 private fun materialSourceNote(material: ReviewMaterial): String {
     val origin =
         when {
+            material.focusKpointIds.isNotEmpty() && material.mistakesAvailable > material.mistakesUsed ->
+                "本科目共 " + material.mistakesAvailable + " 道错题；重点覆盖 " +
+                    material.focusKpointIds.size + " 个薄弱知识点，参考最近 " + material.mistakesUsed + " 道"
+            material.focusKpointIds.isNotEmpty() && material.mistakesUsed > 0 ->
+                "重点覆盖 " + material.focusKpointIds.size + " 个薄弱知识点；参考最近 " +
+                    material.mistakesUsed + " 道错题"
             material.mistakesUsed <= 0 -> "本科目暂无错题记录，按通用考点整理"
             material.mistakesAvailable > material.mistakesUsed ->
-                "取材：本科目共 " + material.mistakesAvailable + " 道错题，纳入最近 " + material.mistakesUsed + " 道"
-            else -> "取材：本科目 " + material.mistakesUsed + " 道错题"
+                "本科目共 " + material.mistakesAvailable + " 道错题，本次参考最近 " + material.mistakesUsed + " 道"
+            else -> "取材：本科目最近 " + material.mistakesUsed + " 道错题"
         }
-    return origin + " · 全文约 " + material.charCount + " 字 · " + material.sections.size + " 章"
+    val quality =
+        if (material.qualitySkippedExamples > 0) {
+            " · 跳过 " + material.qualitySkippedExamples + " 道未过审例题"
+        } else {
+            ""
+        }
+    return origin + quality + " · 全文约 " + material.charCount + " 字 · " + material.sections.size + " 章"
 }
 
 /** 一个内容块的界面渲染，规则与 PDF 一致：段落、要点、编号步骤、例题。 */

@@ -190,10 +190,9 @@ fun ReviewMaterialScreen(
             when (val materialState = state.materialState) {
                 is ReviewMaterialState.Idle -> {
                     HintCard(
-                        "会先把你错过的题归类归因，再往下归纳知识点与下手方法，",
-                        "并补齐这一科的高频易错点、答题模板与考前建议；导出自动压到 " +
-                            ReviewMaterialPdfWriter.MAX_PAGES + " 页以内，双面打印最多 " +
-                            (ReviewMaterialPdfWriter.MAX_PAGES / 2) + " 张纸。",
+                        "会先按本科目知识点掌握度安排重点，再参考最近 10 道错题做归类归因，",
+                        "并补齐这一科的高频易错点、答题模板与考前建议；PDF 以 " +
+                            ReviewMaterialPdfWriter.MAX_PAGES + " 页为目标，内容多时保留完整可读。",
                     )
                 }
 
@@ -206,7 +205,7 @@ fun ReviewMaterialScreen(
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.size(10.dp))
                         Text(
-                            text = "正在依据你的错题整理资料…",
+                            text = "正在按掌握度与最近错题整理资料…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Tokens.OnSurfaceVariant,
                         )

@@ -161,6 +161,23 @@ class QuestionRepository
         suspend fun isMastered(questionId: String): Boolean =
             withContext(dispatcher) { dao.findById(questionId)?.selfMasteredAt != null }
 
+        /**
+         * 人工修正题目科目。
+         *
+         * 科目是 question 上的唯一数据源，错题本与复习资料都通过 JOIN 读取，
+         * 因此这里只改一行即可同步全部下游。
+         *
+         * @return 题目是否存在并已更新
+         */
+        suspend fun updateSubject(
+            questionId: String,
+            subject: String,
+        ): Boolean =
+            withContext(dispatcher) {
+                val normalized = com.totop.app.domain.model.Subjects.normalize(subject)
+                dao.updateSubject(questionId, normalized) > 0
+            }
+
         suspend fun delete(id: String): Boolean = withContext(dispatcher) { dao.deleteById(id) > 0 }
 
         suspend fun deleteAll() = withContext(dispatcher) { dao.deleteAll() }

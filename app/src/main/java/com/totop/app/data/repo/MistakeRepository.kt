@@ -138,13 +138,18 @@ class MistakeRepository
 
         suspend fun count(): Int = withContext(dispatcher) { mistakeDao.count() }
 
-        /**
-         * 指定科目一共有多少道错题。
-         *
-         * 复习资料要写清「本科目共 N 道，本次纳入 M 道」——只报 M 会让人以为错题本里只有这么几道。
-         */
-        suspend fun countBySubject(subject: String): Int =
-            withContext(dispatcher) { mistakeDao.countBySubject(subject) }
+        /** 改科前取出旧知识点并在同一事务里清空该题关联。 */
+        suspend fun detachKpointsOfQuestion(questionId: String): List<String> =
+            withContext(dispatcher) {
+                database.withTransaction {
+                    val old =
+                        mistakeDao.byQuestionId(questionId).flatMap { record ->
+                            mistakeDao.kpointsOfMistake(record.id).map { it.kpointId }
+                        }.distinct()
+                    mistakeDao.deleteKpointLinksOfQuestion(questionId)
+                    old
+                }
+            }
 
         fun observeCount(): Flow<Int> = mistakeDao.observeCount().flowOn(dispatcher)
 

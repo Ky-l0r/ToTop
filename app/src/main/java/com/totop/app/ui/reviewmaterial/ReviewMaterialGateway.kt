@@ -58,6 +58,8 @@ class ReviewMaterialGateway
     constructor(
         private val llmClient: LlmTransport,
     ) {
+        private val qualityValidator = ReviewQualityValidator(llmClient)
+
         /**
          * 生成一份复习资料。
          *
@@ -73,6 +75,8 @@ class ReviewMaterialGateway
             mistakes: List<ReviewMistake>,
             requestId: String,
             systemPrompt: String,
+            qualityPrompt: String = "",
+            focusCandidates: List<ReviewFocusCandidate> = emptyList(),
             forgottenPoints: List<String> = emptyList(),
         ): Flow<ReviewMaterialResult> =
             channelFlow {
@@ -90,7 +94,7 @@ class ReviewMaterialGateway
                     send(ReviewMaterialResult.Failure(LlmError.Unknown(detail = "复习资料提示词为空，无法生成")))
                     return@channelFlow
                 }
-                val userPrompt = buildUserPrompt(subjectLabel, mistakes, forgottenPoints)
+                val userPrompt = buildUserPrompt(subjectLabel, mistakes, focusCandidates, forgottenPoints)
                 // 两类重试彼此独立、各至多一次，避免同一请求原样重发反复扣费：
                 // 1. 预算降级——厂商拒绝大 max_tokens 时退回保守值；
                 // 2. 严格 JSON 重试——本地解析失败且不是截断。截断换提示词没有意义，
@@ -102,6 +106,7 @@ class ReviewMaterialGateway
                         credentials = credentials,
                         subjectLabel = subjectLabel,
                         mistakes = mistakes,
+                        focusCandidates = focusCandidates,
                         systemPrompt = systemPrompt,
                         userPrompt = userPrompt,
                         requestId = requestId,
@@ -119,6 +124,7 @@ class ReviewMaterialGateway
                                     credentials = credentials,
                                     subjectLabel = subjectLabel,
                                     mistakes = mistakes,
+                                    focusCandidates = focusCandidates,
                                     systemPrompt = systemPrompt,
                                     userPrompt = userPrompt,
                                     requestId = requestId,
@@ -132,6 +138,7 @@ class ReviewMaterialGateway
                                     credentials = credentials,
                                     subjectLabel = subjectLabel,
                                     mistakes = mistakes,
+                                    focusCandidates = focusCandidates,
                                     systemPrompt = systemPrompt + STRICT_JSON_SUFFIX,
                                     userPrompt = userPrompt,
                                     requestId = requestId,
@@ -142,8 +149,116 @@ class ReviewMaterialGateway
                         else -> break
                     }
                 }
-                send(attempt.result)
+                val structural = attempt.result
+                if (structural !is ReviewMaterialResult.Success) {
+                    send(structural)
+                    return@channelFlow
+                }
+                val cleanup = ReviewMaterialQuality.clean(structural.material)
+                val quality =
+                    qualityValidator.validate(
+                        credentials = credentials,
+                        systemPrompt = qualityPrompt,
+                        material = cleanup.material,
+                        requestId = requestId,
+                    )
+                if (quality is ReviewQualityOutcome.Failure) {
+                    send(ReviewMaterialResult.Failure(quality.error))
+                    return@channelFlow
+                }
+                val passed = (quality as ReviewQualityOutcome.Success)
+                val rejected = passed.checks.filterNot { it.passed }.map { it.index }.toSet()
+                val filtered =
+                    filterExamples(
+                        material = cleanup.material,
+                        rejected = rejected,
+                        alreadySkipped = cleanup.skippedExamples,
+                    )
+                val coveredNow = filtered.sections.flatMap { it.focusKpointIds }.toSet()
+                val focusErrors =
+                    ReviewFocusPlanner.validate(
+                        selectedIds = filtered.focusKpointIds,
+                        ordered = ReviewFocusPlanner.order(focusCandidates),
+                        coveredIds = coveredNow,
+                    )
+                if (focusErrors.isNotEmpty()) {
+                    send(
+                        ReviewMaterialResult.Failure(
+                            LlmError.MalformedResponse(
+                                detail = "质量清理后重点知识点覆盖失效：" + focusErrors.joinToString("；"),
+                                afterRetries = true,
+                            ),
+                        ),
+                    )
+                    return@channelFlow
+                }
+                if (!filtered.isRenderable) {
+                    send(
+                        ReviewMaterialResult.Failure(
+                            LlmError.MalformedResponse(
+                                detail = "质量校验后没有可用内容，已阻止存档与导出",
+                                afterRetries = true,
+                            ),
+                        ),
+                    )
+                    return@channelFlow
+                }
+                send(
+                    ReviewMaterialResult.Success(
+                        material = filtered,
+                        usage =
+                            TokenUsage(
+                                inputTokens = structural.usage.inputTokens + passed.usage.inputTokens,
+                                outputTokens = structural.usage.outputTokens + passed.usage.outputTokens,
+                            ),
+                    ),
+                )
             }
+
+        /**
+         * 跳过复核未通过或超限的例题。
+         *
+         * 按页面顺序维护全局索引，与 [ReviewQualityValidator.collectExamples] 完全一致。
+         */
+        private fun filterExamples(
+            material: ReviewMaterial,
+            rejected: Set<Int>,
+            alreadySkipped: Int,
+        ): ReviewMaterial {
+            var index = 0
+            var removed = 0
+
+            fun filterBlocks(blocks: List<ReviewBlock>): List<ReviewBlock> =
+                blocks.mapNotNull { block ->
+                    if (block.style != ReviewBlockStyle.EXAMPLE) {
+                        block
+                    } else {
+                        val current = index++
+                        if (rejected.contains(current)) {
+                            removed++
+                            null
+                        } else {
+                            block
+                        }
+                    }
+                }
+            val sections = ArrayList<ReviewSection>(material.sections.size)
+            material.sections.forEach { section ->
+                val sectionBlocks = filterBlocks(section.blocks)
+                val subsections =
+                    section.subsections.mapNotNull { subsection ->
+                        val blocks = filterBlocks(subsection.blocks)
+                        if (blocks.isEmpty()) null else subsection.copy(blocks = blocks)
+                    }
+                if (sectionBlocks.isNotEmpty() || subsections.isNotEmpty()) {
+                    sections += section.copy(blocks = sectionBlocks, subsections = subsections)
+                }
+            }
+            return material.copy(
+                sections = sections,
+                qualitySkippedExamples = alreadySkipped + removed,
+            )
+        }
 
         /**
          * 单次请求的内部结果。
@@ -168,6 +283,7 @@ class ReviewMaterialGateway
             credentials: LlmCredentials,
             subjectLabel: String,
             mistakes: List<ReviewMistake>,
+            focusCandidates: List<ReviewFocusCandidate>,
             systemPrompt: String,
             userPrompt: String,
             requestId: String,
@@ -236,7 +352,7 @@ class ReviewMaterialGateway
             }
             // 把真实 usage 传下去：旧实现固定返回 TokenUsage.EMPTY，
             // 导致界面上的 token 统计永远是 0，用户无法判断这次花了多少。
-            val parsed = parse(raw, subjectLabel, mistakes)
+            val parsed = parse(raw, subjectLabel, mistakes, focusCandidates)
             if (parsed is ReviewMaterialResult.Failure) {
                 // finish_reason 不总可靠（不少中转把 length 写成 stop），
                 // 再用括号配平兜底：真断在半路的输出，追加提示词重试只会再截一次。
@@ -261,6 +377,7 @@ class ReviewMaterialGateway
             raw: String,
             subjectLabel: String,
             mistakes: List<ReviewMistake>,
+            focusCandidates: List<ReviewFocusCandidate>,
         ): ReviewMaterialResult {
             // 走抢救器而不是「截取首尾大括号 + 严格解析」：
             // 提示词要求写 \frac、\sqrt 这类 LaTeX，模型常只写一个反斜杠，
@@ -277,6 +394,21 @@ class ReviewMaterialGateway
             if (sections.isEmpty()) {
                 return failureOf("复习资料缺少可用的 sections（章节为空或字段名不对）")
             }
+            val orderedFocus = ReviewFocusPlanner.order(focusCandidates)
+            val focusIds =
+                (json["focusKpointIds"] as? JsonArray).orEmpty()
+                    .mapNotNull { element ->
+                        (element as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
+                    }.distinct()
+            val coveredIds = sections.flatMap { it.focusKpointIds }.toSet()
+            val focusErrors = ReviewFocusPlanner.validate(focusIds, orderedFocus, coveredIds)
+            if (focusErrors.isNotEmpty()) {
+                return failureOf(
+                    "复习资料的重点知识点不符合掌握度顺序：" +
+                        focusErrors.joinToString("；") + "。" +
+                        ReviewFocusPlanner.requiredCountHint(orderedFocus.size),
+                )
+            }
             return ReviewMaterialResult.Success(
                 material =
                     ReviewMaterial(
@@ -285,6 +417,7 @@ class ReviewMaterialGateway
                         summary = summary.ifBlank { "这份资料按本科目的高频考点与你的错题整理。" },
                         sections = sections,
                         mistakesUsed = mistakes.size,
+                        focusKpointIds = focusIds,
                         createdAtUtc = System.currentTimeMillis(),
                     ),
                 usage = TokenUsage.EMPTY,
@@ -305,6 +438,11 @@ class ReviewMaterialGateway
                 (obj["subsections"] as? JsonArray).orEmpty()
                     .mapNotNull { child -> parseSubsection(child) }
                     .take(MAX_SUBSECTIONS_PER_SECTION)
+            val focusIds =
+                (obj["focusKpointIds"] as? JsonArray).orEmpty()
+                    .mapNotNull { item ->
+                        (item as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
+                    }.distinct()
             if (blocks.isEmpty() && subsections.isEmpty()) {
                 // 容忍模型把章节直接写成 lines 数组的简化形态
                 val fallback = parseLines(obj["lines"], ReviewBlockStyle.PARAGRAPH)
@@ -312,9 +450,15 @@ class ReviewMaterialGateway
                 return ReviewSection(
                     title = title,
                     blocks = listOf(ReviewBlock(style = ReviewBlockStyle.PARAGRAPH, lines = fallback)),
+                    focusKpointIds = focusIds,
                 )
             }
-            return ReviewSection(title = title, blocks = blocks, subsections = subsections)
+            return ReviewSection(
+                title = title,
+                blocks = blocks,
+                subsections = subsections,
+                focusKpointIds = focusIds,
+            )
         }
 
         /** 解析一个小节；标题为空或内容块为空时丢弃（空标题在小节这一层没有意义）。 */
@@ -381,10 +525,16 @@ class ReviewMaterialGateway
 
         companion object {
             /** 最多带几道真实错题进教材。 */
-            const val MAX_MISTAKES: Int = 8
+            const val MAX_MISTAKES: Int = 10
 
-            /** 单条题干最多带多少字：够模型判断题型，又不会把上下文撑满。 */
-            const val MAX_STEM_CHARS: Int = 200
+            /** 单条题干最多带多少字：优先完整，避免只留半题导致条件缺失。 */
+            const val MAX_STEM_CHARS: Int = 500
+
+            /** 单条标准步骤最多带多少字。 */
+            private const val MAX_SOLUTION_CHARS: Int = 900
+
+            /** 单条最终答案最多带多少字。 */
+            private const val MAX_ANSWER_CHARS: Int = 200
 
             /** 章节上限：与提示词里的「最多 10 个章节」对齐。 */
             private const val MAX_SECTIONS: Int = 10
@@ -401,7 +551,7 @@ class ReviewMaterialGateway
             private const val MAX_LINES_PER_BLOCK: Int = 14
 
             /**
-             * 目标六七页（约 9000-10500 字）需要的输出预算。
+             * 目标 6500-8000 字、最多 8 道例题所需的输出预算。
              *
              * 比「详细」档再高一档：字数目标翻倍，8192 会在最后两章被截断，
              * 而截断后整份 JSON 作废，等于白花一次全额调用。
@@ -437,6 +587,7 @@ class ReviewMaterialGateway
             private fun buildUserPrompt(
                 subjectLabel: String,
                 mistakes: List<ReviewMistake>,
+                focusCandidates: List<ReviewFocusCandidate>,
                 forgottenPoints: List<String>,
             ): String {
                 val builder = StringBuilder()
@@ -444,6 +595,23 @@ class ReviewMaterialGateway
                 builder.append("学段：高中（新高考）\n")
                 builder.append("当前年月：").append(currentYearMonth())
                     .append("（用于挑选时政热点，不要写尚未发生的事件）\n")
+                if (focusCandidates.isNotEmpty()) {
+                    builder.append("本科目有错题证据的知识点，已按掌握度从低到高排序：\n")
+                    focusCandidates.forEachIndexed { index, point ->
+                        builder.append(index + 1).append(". id=").append(point.kpointId)
+                            .append("；name=").append(point.name)
+                            .append("；掌握度=").append(String.format(Locale.CHINA, "%.1f", point.score))
+                            .append("；最近一次错题时间戳=").append(point.lastMistakeAtUtc)
+                            .append('\n')
+                    }
+                    builder.append("必须从清单最前面连续选择 3 到 5 个重点知识点，不能跳过掌握度更低的知识点；")
+                    builder.append("候选不足 3 个时全部覆盖。")
+                    builder.append("章节按掌握度从低到高排列，最低分知识点必须讲得最完整并获得更多例题名额。\n")
+                    builder.append("掌握度只用于内部安排，不要在正文中写出分数、排名或“系统判断你最弱”这类话。\n")
+                } else {
+                    builder.append("本科目暂无掌握度候选，重点按学科通用考点与下面最近错题安排。\n")
+                    builder.append("本次 focusKpointIds 输出空数组，各章节 focusKpointIds 也输出空数组。\n")
+                }
                 if (forgottenPoints.isNotEmpty()) {
                     builder.append("学生写作业时问过下面这些点（说明他自己容易忘），请优先覆盖：\n")
                     forgottenPoints.forEach { name -> builder.append("- ").append(name).append('\n') }
@@ -452,7 +620,7 @@ class ReviewMaterialGateway
                     builder.append("这位学生在该科目下还没有错题记录。\n")
                     builder.append("请把第一章改成「本科目常见失分点速查」，其余章节按该学科的骨架完整生成。\n")
                 } else {
-                    builder.append("本份资料依据的真实错题共 ").append(mistakes.size).append(" 道：\n")
+                    builder.append("本份资料参考最近去重后的 ").append(mistakes.size).append(" 道真实错题：\n")
                     mistakes.forEachIndexed { index, mistake ->
                         builder.append(index + 1).append(". ")
                         if (mistake.errorType.isNotBlank()) {
@@ -461,16 +629,31 @@ class ReviewMaterialGateway
                         builder.append("题干：").append(truncate(mistake.stem, MAX_STEM_CHARS)).append('\n')
                         builder.append("   错在哪：").append(mistake.errorSummary.ifBlank { "未记录具体错因" })
                             .append('\n')
-                        builder.append("   正确思路：")
-                            .append(mistake.correctIdea.ifBlank { "未记录标准解答" })
+                        val fallbackIdea = mistake.correctIdea.takeIf { it.isNotBlank() }
+                        val steps =
+                            mistake.correctSteps.ifEmpty {
+                                listOfNotNull(fallbackIdea)
+                            }
+                        builder.append("   标准步骤：")
+                            .append(
+                                truncate(
+                                    steps.joinToString("；").ifBlank { "未记录标准解答" },
+                                    MAX_SOLUTION_CHARS,
+                                ),
+                            )
                             .append('\n')
+                        if (mistake.finalAnswer.isNotBlank()) {
+                            builder.append("   最终答案：").append(truncate(mistake.finalAnswer, MAX_ANSWER_CHARS))
+                                .append('\n')
+                        }
                     }
                 }
                 builder.append('\n')
                 builder.append("请严格按 system 中的 JSON 结构与内容要求输出：")
                 builder.append("错题只做归类归因，写成不引用原题的通用解法；补齐本科目高频易错点；")
-                builder.append("方法类章节附 1 到 2 道同类例题（最后一行写答案）；")
-                builder.append("篇幅 9000 到 10500 字（约六七页 A4），关键结论用成对的 ** 加粗，其余不出现星号。")
+                builder.append("全篇例题最多 8 道，只在方法类章节出现，题干必须条件充分、答案可推导；")
+                builder.append("不得输出草稿、反复推导、自我否定或“重新计算”等过程；")
+                builder.append("篇幅 6500 到 8000 字，关键结论用成对的 ** 加粗，其余不出现星号。")
                 return builder.toString()
             }
 

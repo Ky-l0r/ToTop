@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import kotlinx.coroutines.CoroutineDispatcher
@@ -33,9 +32,8 @@ private const val RADICAL_SIGN_TEXT: String = "√"
  * - 页面 595 × 842 pt，左右边距 46pt、上下 52pt；
  * - **层级靠字号与色阶拉开**：文档标题 19pt 主色、章节标题 13pt 加粗带主色序号、
  *   正文 11.5pt 墨色、附注 9.5pt 灰色；重点不再靠「全部加粗」，而是主色 + 字重 + 前置色块标签；
- * - 颜色都取中等明度（黑白打印后落在 30%-60% 灰度），不用浅色也不刺眼；
- * - **页数硬上限 [MAX_PAGES]**：先按最舒适的档位排，超页就换更紧的字号档重排，
- *   保证「双面打印最多 5 张纸」成立；
+ * - 颜色只作辅助，不承担唯一的层级或答案标识；黑白打印后仍能靠字号、字重、序号和文字标签区分；
+ * - **10 页是排版目标而不是硬裁切**：先按舒适档，超页换更紧档；最小可读字号仍超页时保留全部内容并增加页数；
  * - 页脚页码；从第 2 页起加淡色书眉，散页后能对回顺序。
  */
 class ReviewMaterialPdfWriter(
@@ -134,16 +132,22 @@ class ReviewMaterialPdfWriter(
             }
         val origin =
             when {
-                material.mistakesUsed > 0 && material.mistakesAvailable > material.mistakesUsed ->
-                    "取材：本科目共 " + material.mistakesAvailable + " 道错题，纳入最近 " +
-                        material.mistakesUsed + " 道"
-                material.mistakesUsed > 0 -> "取材：本科目 " + material.mistakesUsed + " 道错题"
+                material.focusKpointIds.isNotEmpty() && material.mistakesAvailable > material.mistakesUsed ->
+                    "本科目共 " + material.mistakesAvailable + " 道错题；重点覆盖 " +
+                        material.focusKpointIds.size + " 个薄弱知识点，参考最近 " + material.mistakesUsed + " 道"
+                material.focusKpointIds.isNotEmpty() && material.mistakesUsed > 0 ->
+                    "重点覆盖 " + material.focusKpointIds.size + " 个薄弱知识点；参考最近 " +
+                        material.mistakesUsed + " 道错题"
+                material.mistakesUsed > 0 -> "取材：本科目最近 " + material.mistakesUsed + " 道错题"
                 else -> "本科目暂无错题记录，按该科目通用考点整理"
             }
         val parts =
             buildList {
                 add(origin)
                 add(material.sections.size.toString() + " 个章节")
+                if (material.qualitySkippedExamples > 0) {
+                    add("已跳过 " + material.qualitySkippedExamples + " 道未过审例题")
+                }
                 if (date.isNotEmpty()) add("生成于 " + date)
             }
         return parts.joinToString("　·　")
@@ -155,7 +159,7 @@ class ReviewMaterialPdfWriter(
         /** 导出文件名前缀。 */
         const val FILE_STEM: String = "考前复习资料_"
 
-        /** A4 双面 5 张 = 10 页的硬上限。 */
+        /** A4 双面 5 张 = 10 页的排版目标；超过时保留完整内容，不裁切。 */
         const val MAX_PAGES: Int = 10
 
         /** 同一块内相邻两行之间的小间距。 */
@@ -335,28 +339,6 @@ private class PagePainter(
             style = Paint.Style.FILL
         }
 
-    private val accentBarPaint =
-        Paint().apply {
-            isAntiAlias = true
-            color = Palette.ACCENT
-            style = Paint.Style.FILL
-        }
-
-    private val tagPaint =
-        Paint().apply {
-            isAntiAlias = true
-            textSize = type.body - 2.5f
-            color = Palette.ACCENT
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-        }
-
-    private val tagBoxPaint =
-        Paint().apply {
-            isAntiAlias = true
-            color = Palette.ACCENT_TINT
-            style = Paint.Style.FILL
-        }
-
     /**
      * 这台设备的有衬线字体有没有下标字符。
      *
@@ -461,57 +443,36 @@ private class PagePainter(
      * 只要记住起止 y 就能画一条正好等高的线。
      */
     fun summaryBlock(text: String) {
-        val startY = y
         writeRich(ReviewText.splitBold(text), SUMMARY_INDENT_PT, SUMMARY_INDENT_PT, summaryPaint, summaryBoldPaint)
-        canvas?.drawRect(
-            marginX,
-            startY - type.body,
-            marginX + SUMMARY_BAR_WIDTH,
-            y - type.body * SUMMARY_BAR_BOTTOM_RATIO,
-            barPaint,
-        )
         y += SUMMARY_AFTER_PT
     }
 
-    /** 普通段落：整段折行，行内 `**…**` 加粗；行首若是「易错/注意」先画标签。 */
+    /**
+     * 普通段落：整段折行，行内 `**…**` 加粗。
+     *
+     * “易错/注意”等前缀保留在正文里，不再画独立色块：
+     * 色块需要在正文排版完成后回填坐标，跨页时会落到错误页；黑白打印后也只剩一块灰底。
+     */
     fun paragraph(text: String) {
-        val tag = ReviewText.tagOf(text)
-        if (tag != null) {
-            val body = text.trimStart().removePrefix(tag).trimStart('：', ':', ' ')
-            val startY = y
-            writeRich(ReviewText.splitBold(body), TAG_WIDTH_PT, TAG_WIDTH_PT, bodyPaint)
-            drawTag(tag, startY)
-            return
-        }
         writeRich(ReviewText.splitBold(text), 0f, 0f, bodyPaint)
     }
 
     /**
-     * 要点：无序用主色小方块，有序用主色数字，正文悬挂缩进。
+     * 要点：无序用“·”，有序用数字，前缀和正文一起参与折行。
      *
-     * @param prefix 有序列表的序号（"1"）；空串表示无序要点
+     * 旧实现正文画完再回填圆点/数字，跨页时坐标属于上一页，会画出页外或压住正文。
      */
     fun item(
         prefix: String,
         text: String,
     ) {
-        val tag = ReviewText.tagOf(text)
-        val body = if (tag != null) text.trimStart().removePrefix(tag).trimStart('：', ':', ' ') else text
-        val indent = ITEM_INDENT_PT
-        val startY = y
-        writeRich(ReviewText.splitBold(body), indent, indent, bodyPaint)
-        if (prefix.isEmpty()) {
-            canvas?.drawRect(
-                marginX + ITEM_BULLET_LEFT,
-                startY - type.body + ITEM_BULLET_TOP,
-                marginX + ITEM_BULLET_RIGHT,
-                startY - ITEM_BULLET_BOTTOM,
-                barPaint,
-            )
-        } else {
-            canvas?.drawText(prefix + ".", marginX, startY, headingNumberPaint)
-        }
-        if (tag != null) drawTag(tag, startY)
+        val marker = if (prefix.isEmpty()) "· " else prefix + ". "
+        val runs =
+            buildList {
+                add(ReviewTextRun(marker, true))
+                addAll(ReviewText.splitBold(text))
+            }
+        writeRich(runs, 0f, ITEM_INDENT_PT, bodyPaint)
     }
 
     /**
@@ -528,7 +489,6 @@ private class PagePainter(
                 .orEmpty()
                 .trim()
         y += EXAMPLE_GAP_BEFORE_PT
-        val startY = y
         val stemRuns =
             buildList {
                 add(ReviewTextRun(EXAMPLE_PREFIX, true))
@@ -567,47 +527,26 @@ private class PagePainter(
                 else -> writeRich(ReviewText.splitBold(line), OPTION_INDENT_PT, OPTION_INDENT_PT, bodyPaint)
             }
         }
-        y += 3f
-        // 整块左侧一条赭石竖线：把「题干 + 选项 + 思路 + 答案」圈成一道题
-        canvas?.drawRect(
-            marginX - EXAMPLE_BAR_LEFT,
-            startY - type.body,
-            marginX - EXAMPLE_BAR_RIGHT,
-            y - type.body * EXAMPLE_BAR_BOTTOM_RATIO,
-            accentBarPaint,
-        )
         y += EXAMPLE_GAP_AFTER_PT
     }
 
-    /** 选项：字母主色加粗 + 悬挂缩进，一行一个。 */
+    /** 选项：字母与正文一起折行，避免正文换页后标签留在旧页。 */
     private fun writeOption(
         letter: String,
         body: String,
     ) {
-        val label = if (letter.isEmpty()) "" else letter + "."
-        val indent = OPTION_INDENT_PT + OPTION_LABEL_WIDTH_PT
-        val starts = y
-        writeRich(ReviewText.splitBold(body), indent, indent, bodyPaint)
-        if (label.isNotEmpty()) {
-            canvas?.drawText(label, marginX + OPTION_INDENT_PT, starts, headingNumberPaint)
-        }
+        val label = if (letter.isEmpty()) "" else letter + ". "
+        val runs =
+            buildList {
+                add(ReviewTextRun(label, true))
+                addAll(ReviewText.splitBold(body))
+            }
+        writeRich(runs, OPTION_INDENT_PT, OPTION_INDENT_PT + OPTION_LABEL_WIDTH_PT, bodyPaint)
     }
 
     /** 去掉选项行首的「A.」「（B）」等前缀：前缀由排版单独画。 */
     private fun stripOptionPrefix(line: String): String =
         line.replaceFirst(Regex("^[（(]?[A-Da-dＡ-Ｄ][)）.、．:：]\\s*"), "").trim()
-
-    /** 画一个浅底标签（文字底色块 + 强调色字）。 */
-    private fun drawTag(
-        tag: String,
-        rowBaseline: Float,
-    ) {
-        val textWidth = tagPaint.measureText(tag)
-        val top = rowBaseline - tagPaint.textSize - 2f
-        val rect = RectF(marginX, top, marginX + textWidth + 6f, rowBaseline + 1.5f)
-        canvas?.drawRoundRect(rect, 2f, 2f, tagBoxPaint)
-        canvas?.drawText(tag, marginX + TAG_TEXT_PADDING_X, rowBaseline - TAG_TEXT_PADDING_Y, tagPaint)
-    }
 
     /** 例题里答案与详解之间的虚线：视觉上把「题」和「解」分开。 */
     private fun dashedRule() {
@@ -885,25 +824,6 @@ private class PagePainter(
         const val HEADER_RULE_AFTER: Float = 13f
         const val HEADER_SUBTITLE_AFTER: Float = 11f
 
-        /** 总述块左侧竖线宽度，以及竖线底端相对末行基线的比例。 */
-        const val SUMMARY_BAR_WIDTH: Float = 2.5f
-        const val SUMMARY_BAR_BOTTOM_RATIO: Float = 0.3f
-
-        /** 要点小方块的四边偏移（相对版心左边界与当前行基线）。 */
-        const val ITEM_BULLET_LEFT: Float = 1f
-        const val ITEM_BULLET_TOP: Float = 2.5f
-        const val ITEM_BULLET_RIGHT: Float = 4.5f
-        const val ITEM_BULLET_BOTTOM: Float = 2.5f
-
-        /** 例题左侧赭石竖线的左右偏移与底端比例。 */
-        const val EXAMPLE_BAR_LEFT: Float = 9f
-        const val EXAMPLE_BAR_RIGHT: Float = 6.5f
-        const val EXAMPLE_BAR_BOTTOM_RATIO: Float = 0.4f
-
-        /** 标签色块内文字的内边距。 */
-        const val TAG_TEXT_PADDING_X: Float = 3f
-        const val TAG_TEXT_PADDING_Y: Float = 2.5f
-
         /** 上下标相对正文的缩放比例。 */
         const val SCRIPT_SCALE: Float = 0.72f
 
@@ -922,8 +842,8 @@ private class PagePainter(
         /** 根号顶横的起点：落在符号斜肩之后，太靠左会压住符号本身。 */
         const val RADICAL_FLAG_RATIO: Float = 0.62f
 
-        /** 页脚右侧提示。 */
-        const val FOOTER_HINT: String = "A4 双面打印 · 5 张以内"
+        /** 页脚右侧提示：只说明纸张，不再承诺固定张数。 */
+        const val FOOTER_HINT: String = "A4 双面打印"
 
         /** 章节标题整体占用高度：上方留白 + 标题 + 细线 + 下方留白。 */
         const val HEADING_BLOCK_PT: Float = 38f
@@ -950,15 +870,12 @@ private class PagePainter(
         const val SUMMARY_INDENT_PT: Float = 11f
         const val SUMMARY_AFTER_PT: Float = 12f
 
-        /** 要点符号占用的宽度（悬挂缩进）。 */
+        /** 要点折行后的悬挂缩进。 */
         const val ITEM_INDENT_PT: Float = 14f
 
         /** 选项行左缩进，以及字母标签占的宽度。 */
         const val OPTION_INDENT_PT: Float = 14f
         const val OPTION_LABEL_WIDTH_PT: Float = 15f
-
-        /** 标签块宽度（标签文字 + 内边距）。 */
-        const val TAG_WIDTH_PT: Float = 34f
 
         /** 例题上下留白。 */
         const val EXAMPLE_GAP_BEFORE_PT: Float = 4f

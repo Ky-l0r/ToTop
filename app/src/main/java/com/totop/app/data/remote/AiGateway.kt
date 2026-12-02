@@ -132,7 +132,7 @@ data class StageCallResult(
  */
 class AiGateway(
     private val llmClient: LlmTransport,
-    private val promptRepository: PromptRepository,
+    internal val promptRepository: PromptRepository,
     private val traceRecorder: TraceRecorder,
     private val cache: LlmCache? = null,
     private val clock: UtcClock = UtcClock.SYSTEM,
@@ -568,19 +568,7 @@ class AiGateway(
                 onFirstToken = {},
             )
         val obj = decodeJsonObject(result.raw)
-        val question =
-            AiQuestion(
-                subject = obj.stringOr("subject", "math"),
-                grade = obj.stringOr("grade", "未知"),
-                stem = obj.stringOr("stem", ""),
-                known = obj.stringListOr("known"),
-                ask = obj.stringOr("ask", ""),
-                options = obj.stringListOr("options"),
-                hasFigure = obj.booleanOr("hasFigure", false),
-            )
-        if (question.stem.isNullOrBlank()) {
-            throw LlmException(LlmError.MalformedResponse("补拍后仍未识别出题干", stemEmpty = true))
-        }
+        val question = parseIdentifyQuestion(obj)
         return IdentifyOutcome(question = question, usage = result.usage)
     }
 
@@ -592,7 +580,7 @@ class AiGateway(
      * 「最多试几次、每次为什么重试」变成可以直接读出来的表，而不是散在五个分支里的跳转。
      */
     @Suppress("LongMethod")
-    private suspend fun callStage(
+    internal suspend fun callStage(
         credentials: LlmCredentials,
         requestId: String,
         stage: AiStage,
@@ -1172,43 +1160,6 @@ class AiGateway(
             JsonSalvage.parseObject(raw) ?: throw LlmException(
                 LlmError.MalformedResponse(detail = "输出中没有可用的 JSON 对象" + shapeHintOf(raw.trim())),
             )
-
-        /**
-         * 解析阶段 A 的输出。
-         *
-         * 抽出来是为了把 [solve] 压在 detekt 的长度阈值内；
-         * 顺带把「老缓存没有新字段」的兜底集中在一处：手写与进度缺省即「没看到手写」。
-         */
-        fun parseStageAQuestion(
-            raw: String,
-            warnings: MutableList<String>,
-        ): AiQuestion {
-            // 先修形状再取值：选项被写成数字数组、已知条件只有一个字符串时，
-            // 直接 stringListOr 会把它们整条丢掉，而丢选项比丢字段更隐蔽。
-            val obj = SolveWireSanitizer.sanitizeQuestion(decodeJsonObject(raw))
-            val question =
-                AiQuestion(
-                    subject = obj.stringOr("subject", "math"),
-                    grade = obj.stringOr("grade", "未知"),
-                    stem = obj.stringOr("stem", ""),
-                    known = obj.stringListOr("known"),
-                    ask = obj.stringOr("ask", ""),
-                    options = obj.stringListOr("options"),
-                    hasFigure = obj.booleanOr("hasFigure", false),
-                    // 题型：拿不到就按「未知」处理，不做数量校验，避免误伤老缓存
-                    choiceType = obj.stringOrNull("choiceType"),
-                    handwriting = obj.stringOrNull("handwriting"),
-                    handwritingText = obj.stringOrNull("handwritingText"),
-                    progress = obj.progressOr("progress"),
-                )
-            if (question.stem.isNullOrBlank()) {
-                // stemEmpty 让界面给出「重拍」而不是「改输出档位/换模型」：
-                // 识题读不到题干是照片问题，不是模型的 JSON 能力问题。
-                throw LlmException(LlmError.MalformedResponse("阶段 A 未识别出题干", stemEmpty = true))
-            }
-            warnings.addAll(obj.stringListOr("warnings"))
-            return question
-        }
 
         /**
          * 挑出这次解题要参考的资料，并渲染成文本块。

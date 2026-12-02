@@ -74,6 +74,8 @@ data class ReviewSection(
     val blocks: List<ReviewBlock> = emptyList(),
     /** 小节，按顺序渲染，标题由渲染器统一加「（一）（二）…」。 */
     val subsections: List<ReviewSubsection> = emptyList(),
+    /** 本章覆盖的重点知识点 ID，用于校验掌握度优先级，不直接展示。 */
+    val focusKpointIds: List<String> = emptyList(),
 ) {
     /** 是否有可打印的内容。 */
     val isEmpty: Boolean get() = blocks.all { it.isEmpty } && subsections.all { it.isEmpty }
@@ -119,10 +121,16 @@ data class ReviewMaterial(
     /**
      * 本科目一共有多少道历史错题（取材池大小）。
      *
-     * 与 [mistakesUsed] 分开记：学生看到的应该是「本科目 32 道错题，这次用了 8 道」，
-     * 只写 8 会让人以为错题本里只有 8 道；只写 32 又说不清这份资料到底依据了什么。
+     * 与 [mistakesUsed] 分开记：学生看到的应该是「本科目 32 道错题，这次参考最近 10 道」，
+     * 只写 10 会让人以为错题本里只有 10 道；只写 32 又说不清这份资料到底依据了什么。
      */
     val mistakesAvailable: Int = 0,
+    /** 本次重点覆盖的知识点 ID，按掌握度升序；旧存档为空。 */
+    val focusKpointIds: List<String> = emptyList(),
+    /** 本地质量闸门跳过的例题数（结构不全、草稿或超过 8 道）。 */
+    val qualitySkippedExamples: Int = 0,
+    /** 本地质量闸门删掉的草稿式正文行数。 */
+    val qualityDroppedLines: Int = 0,
     /** 生成时间（UTC 毫秒），用于历史记录排序。 */
     val createdAtUtc: Long = 0L,
 ) {
@@ -150,4 +158,8 @@ data class ReviewMistake(
     val correctIdea: String,
     /** 已归一的错因类型中文名（固定七类之一），可能为空。 */
     val errorType: String = "",
+    /** 标准解答的最终答案，帮助模型判断错因，不直接复述原题。 */
+    val finalAnswer: String = "",
+    /** 标准解答的全部步骤；旧调用只传 firstOrNull 时保持兼容。 */
+    val correctSteps: List<String> = emptyList(),
 )

@@ -35,6 +35,8 @@ class ReviewMaterialGatewayTest {
     private suspend fun singleOutcome(
         transport: FakeTransport,
         systemPrompt: String = "复习资料教研模板",
+        qualityPrompt: String = "",
+        focusCandidates: List<ReviewFocusCandidate> = emptyList(),
     ): ReviewMaterialResult {
         val gateway = ReviewMaterialGateway(transport)
         val outcomes = mutableListOf<ReviewMaterialResult>()
@@ -45,6 +47,8 @@ class ReviewMaterialGatewayTest {
                 mistakes = emptyList(),
                 requestId = "req-review",
                 systemPrompt = systemPrompt,
+                qualityPrompt = qualityPrompt,
+                focusCandidates = focusCandidates,
             ).collect { outcomes.add(it) }
         assertEquals(1, outcomes.size, "网关最终只应产出一次结果")
         return outcomes.single()
@@ -156,5 +160,69 @@ class ReviewMaterialGatewayTest {
             assertTrue(error is LlmError.MalformedResponse, error.toString())
             assertTrue((error as LlmError.MalformedResponse).truncated)
             assertEquals(1, transport.calls.size, "截断不做严格 JSON 重试")
+        }
+
+    @Test
+    @DisplayName("掌握度重点必须是低分前缀且被章节覆盖")
+    fun validatesFocusCoverage() =
+        runTest {
+            val transport = FakeTransport()
+            transport.enqueueText(
+                """{"summary":"先补薄弱点","focusKpointIds":["KP_MATH_0002","KP_MATH_0001"],
+                "sections":[{"title":"薄弱点","focusKpointIds":["KP_MATH_0002","KP_MATH_0001"],
+                "blocks":[{"style":"paragraph","lines":["先补最薄弱的知识点"]}]}]}""",
+            )
+            val candidates =
+                listOf(
+                    ReviewFocusCandidate("KP_MATH_0002", "二次函数", 32.0),
+                    ReviewFocusCandidate("KP_MATH_0001", "集合", 58.0),
+                )
+            val outcome = singleOutcome(transport, focusCandidates = candidates)
+            val material = (outcome as ReviewMaterialResult.Success).material
+            assertEquals(listOf("KP_MATH_0002", "KP_MATH_0001"), material.focusKpointIds)
+            assertEquals(2, material.focusKpointIds.size)
+        }
+
+    @Test
+    @DisplayName("跳过更低分知识点会判定不合格并重试")
+    fun rejectsSkippedWeakest() =
+        runTest {
+            val transport = FakeTransport()
+            val bad =
+                """{"summary":"重点","focusKpointIds":["KP_MATH_0001","KP_MATH_0003"],
+                "sections":[{"title":"重点","focusKpointIds":["KP_MATH_0001","KP_MATH_0003"],
+                "blocks":[{"style":"paragraph","lines":["讲解"]}]}]}"""
+            transport.enqueueText(bad, bad)
+            val candidates =
+                listOf(
+                    ReviewFocusCandidate("KP_MATH_0002", "二次函数", 20.0),
+                    ReviewFocusCandidate("KP_MATH_0001", "集合", 50.0),
+                    ReviewFocusCandidate("KP_MATH_0003", "数列", 70.0),
+                )
+            val outcome = singleOutcome(transport, focusCandidates = candidates)
+            assertTrue(outcome is ReviewMaterialResult.Failure)
+            assertEquals(2, transport.calls.size, "结构不合格应严格重试一次")
+        }
+
+    @Test
+    @DisplayName("例题通过独立复核后才保留")
+    fun keepsExampleAfterQualityCheck() =
+        runTest {
+            val transport = FakeTransport()
+            transport.enqueueText(
+                """{"summary":"先讲受力","focusKpointIds":[],
+                "sections":[{"title":"受力分析","focusKpointIds":[],
+                "blocks":[{"style":"example","lines":[
+                "物体质量 2 kg，受水平恒力 4 N 由静止运动，求 3 s 末速度。",
+                "答案：6 m/s",
+                "详解：加速度 a=2 m/s^2，速度 v=at=6 m/s。"]}]}]}""",
+            )
+            transport.enqueueText(
+                """{"items":[{"index":0,"solvable":true,"consistent":true,"noDraft":true,"reason":""}]}""",
+            )
+            val outcome = singleOutcome(transport, qualityPrompt = "质量复核模板")
+            val material = (outcome as ReviewMaterialResult.Success).material
+            assertEquals(0, material.qualitySkippedExamples)
+            assertEquals(2, transport.calls.size, "生成一次，质量复核一次")
         }
 }

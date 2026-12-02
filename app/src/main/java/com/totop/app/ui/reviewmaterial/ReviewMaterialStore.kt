@@ -136,12 +136,18 @@ class ReviewMaterialStore(
         root.put("summary", material.summary)
         root.put("mistakesUsed", material.mistakesUsed)
         root.put("mistakesAvailable", material.mistakesAvailable)
+        root.put("focusKpointIds", JSONArray(material.focusKpointIds))
+        root.put("qualitySkippedExamples", material.qualitySkippedExamples)
+        root.put("qualityDroppedLines", material.qualityDroppedLines)
         root.put("createdAtUtc", material.createdAtUtc)
         val sections = JSONArray()
         material.sections.forEach { section ->
             val sectionJson = JSONObject()
             sectionJson.put("title", section.title)
             sectionJson.put("blocks", encodeBlocks(section.blocks))
+            if (section.focusKpointIds.isNotEmpty()) {
+                sectionJson.put("focusKpointIds", JSONArray(section.focusKpointIds))
+            }
             if (section.subsections.isNotEmpty()) {
                 val subsections = JSONArray()
                 section.subsections.forEach { subsection ->
@@ -181,6 +187,7 @@ class ReviewMaterialStore(
             if (title.isEmpty()) continue
             val blocksJson = sectionJson.optJSONArray("blocks") ?: JSONArray()
             val blocks = decodeBlocks(blocksJson)
+            val focusIds = sectionJson.optJSONArray("focusKpointIds")?.let { decodeStringArray(it) }.orEmpty()
             // 小节是可选的：老存档（格式版本 1）没有这个字段，读成空表即可，
             // 排版层对「只有章节内容块」的资料仍然按老样子排。
             val subsectionsJson = sectionJson.optJSONArray("subsections") ?: JSONArray()
@@ -195,7 +202,14 @@ class ReviewMaterialStore(
                 subsections.add(ReviewSubsection(title = subsectionTitle, blocks = subsectionBlocks))
             }
             if (blocks.isEmpty() && subsections.isEmpty()) continue
-            sections.add(ReviewSection(title = title, blocks = blocks, subsections = subsections))
+            sections.add(
+                ReviewSection(
+                    title = title,
+                    blocks = blocks,
+                    subsections = subsections,
+                    focusKpointIds = focusIds,
+                ),
+            )
         }
         require(sections.isNotEmpty()) { "存档里没有可用章节" }
         return ReviewMaterial(
@@ -206,8 +220,20 @@ class ReviewMaterialStore(
             mistakesUsed = root.optInt("mistakesUsed", 0),
             // 老存档没有这个字段：退回 mistakesUsed，至少不会显示成「共 0 道」
             mistakesAvailable = root.optInt("mistakesAvailable", root.optInt("mistakesUsed", 0)),
+            focusKpointIds = root.optJSONArray("focusKpointIds")?.let { decodeStringArray(it) }.orEmpty(),
+            qualitySkippedExamples = root.optInt("qualitySkippedExamples", 0),
+            qualityDroppedLines = root.optInt("qualityDroppedLines", 0),
             createdAtUtc = root.optLong("createdAtUtc", 0L),
         )
+    }
+
+    private fun decodeStringArray(source: JSONArray): List<String> {
+        val out = ArrayList<String>(source.length())
+        for (index in 0 until source.length()) {
+            val value = source.optString(index).trim()
+            if (value.isNotEmpty()) out.add(value)
+        }
+        return out
     }
 
     /** 内容块数组的反序列化；章节与小节共用。 */
@@ -245,7 +271,7 @@ class ReviewMaterialStore(
         /** 最多保留几份历史：再多也没人翻，还会占空间。 */
         const val MAX_FILES: Int = 30
 
-        /** 存档格式版本：2 起章节可以带 subsections；1 的存档仍能读（小节读成空表）。 */
-        const val FORMAT_VERSION: Int = 2
+        /** 存档格式版本：3 增加重点知识点与质量统计；2 起支持 subsections，1 仍可读。 */
+        const val FORMAT_VERSION: Int = 3
     }
 }

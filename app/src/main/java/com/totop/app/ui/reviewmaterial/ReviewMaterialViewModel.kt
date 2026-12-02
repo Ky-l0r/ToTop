@@ -62,6 +62,9 @@ class ReviewMaterialViewModel
         private val insights: com.totop.app.data.repo.CompanionInsightRepository,
         private val noteRepository: com.totop.app.data.repo.StudyNoteRepository,
         private val materialStore: ReviewMaterialStore,
+        private val knowledgeRepository: com.totop.app.data.repo.KnowledgeRepository,
+        private val masteryRecorder: com.totop.app.data.repo.MasteryRecorder,
+        private val reviewSourceRepository: com.totop.app.data.repo.ReviewSourceRepository,
     ) : ViewModel() {
         init {
             // 科目网格只显示设置里勾选的那几科（0.9）。
@@ -146,11 +149,13 @@ class ReviewMaterialViewModel
                 // 真实错题作为原料：资料里讲的必须是用户自己错过的题，
                 // 而不是模型凭空编的通用题。取不到就退化为通用要点，但会说明。
                 val subjectLabel = _uiState.value.selectedSubject
+                val subjectCode = Subjects.codeOf(subjectLabel)
+                val focusCandidates = loadFocusCandidates(subjectCode)
                 val mistakes = loadMistakes(subjectLabel)
-                // 取材池大小：报告「本科目共 N 道，本次纳入 M 道」用。
-                // 与 mistakes.size 分开取，因为一次最多只喂 8 道，只报 8 会让人以为错题本里就这么多。
+                // 取材池大小：报告「本科目共 N 道，本次参考 M 道」用。
+                // N 按 questionId 去重，避免同一道题的多条记录把数字撑大。
                 val available =
-                    runCatching { mistakeRepository.countBySubject(Subjects.codeOf(subjectLabel)) }
+                    runCatching { reviewSourceRepository.countDistinctMistakes(subjectCode) }
                         .getOrDefault(mistakes.size)
                 // 提示词外置在 assets：读不到就是资源问题，直接说清楚，
                 // 不要用一个空 system 提示词让模型自由发挥。
@@ -162,6 +167,18 @@ class ReviewMaterialViewModel
                                     ReviewMaterialState.Failed(
                                         message =
                                             "读取复习资料模板失败：" + (failure.message ?: ReviewMaterialPrompt.ASSET_PATH),
+                                        retryable = false,
+                                    ),
+                            )
+                        return@launch
+                    }
+                val qualityPrompt =
+                    runCatching { ReviewQualityPrompt.load(context) }.getOrElse { failure ->
+                        _uiState.value =
+                            _uiState.value.copy(
+                                materialState =
+                                    ReviewMaterialState.Failed(
+                                        message = "读取质量复核模板失败：" + (failure.message ?: ReviewQualityPrompt.ASSET_PATH),
                                         retryable = false,
                                     ),
                             )
@@ -179,6 +196,8 @@ class ReviewMaterialViewModel
                                 mistakes = mistakes,
                                 requestId = UUID.randomUUID().toString(),
                                 systemPrompt = systemPrompt,
+                                qualityPrompt = qualityPrompt,
+                                focusCandidates = focusCandidates,
                                 forgottenPoints = loadForgotten(subjectLabel),
                             ).collect { outcome -> last = outcome }
                         last ?: ReviewMaterialResult.Failure(
@@ -208,18 +227,32 @@ class ReviewMaterialViewModel
                         val saved = materialStore.save(material)
                         val origin =
                             when {
-                                material.mistakesUsed <= 0 ->
+                                material.mistakesUsed <= 0 && material.focusKpointIds.isEmpty() ->
                                     "该科目暂时没有错题记录，这份资料是按通用要点生成的。"
-                                material.mistakesAvailable > material.mistakesUsed ->
-                                    "本科目共 " + material.mistakesAvailable + " 道错题，本次纳入最近 " +
+                                material.focusKpointIds.isNotEmpty() &&
+                                    material.mistakesAvailable > material.mistakesUsed ->
+                                    "本科目共 " + material.mistakesAvailable + " 道错题；已优先覆盖 " +
+                                        material.focusKpointIds.size + " 个薄弱知识点，并参考最近 " +
                                         material.mistakesUsed + " 道。"
-                                else -> "已根据你错过的 " + material.mistakesUsed + " 道题生成。"
+                                material.focusKpointIds.isNotEmpty() ->
+                                    "已优先覆盖 " + material.focusKpointIds.size + " 个薄弱知识点，并参考 " +
+                                        material.mistakesUsed + " 道错题生成。"
+                                material.mistakesAvailable > material.mistakesUsed ->
+                                    "本科目共 " + material.mistakesAvailable + " 道错题，本次参考最近 " +
+                                        material.mistakesUsed + " 道。"
+                                else -> "已参考最近 " + material.mistakesUsed + " 道错题生成。"
+                            }
+                        val qualityNote =
+                            if (material.qualitySkippedExamples > 0) {
+                                "已跳过 " + material.qualitySkippedExamples + " 道未通过质量校验的例题。"
+                            } else {
+                                ""
                             }
                         _uiState.value =
                             _uiState.value.copy(
                                 materialState = ReviewMaterialState.Success(material),
                                 message =
-                                    origin +
+                                    origin + qualityNote +
                                         if (saved) {
                                             "已存入「以往的复习资料」。"
                                         } else {
@@ -298,11 +331,10 @@ class ReviewMaterialViewModel
             }
 
         /**
-         * 从本地错题里取该科目的典型错题摘要。
+         * 从本地错题里取该科目的最近错题摘要。
          *
-         * 复用既有的按科目分页查询（走 mistake_record JOIN question），
-         * 不新增表、不改表结构，因此不存在迁移风险。
-         * 题干从 question 表按 id 读；读不到时用错因兜底，不中断整次生成。
+         * 先按 questionId 去重（同一道题只保留最新记录），再取最近 10 道。
+         * 多取几倍是为了去重后仍能凑够 10 道，而不是让重复记录占满名额。
          */
         private suspend fun loadMistakes(subjectLabel: String): List<ReviewMistake> =
             runCatching {
@@ -310,19 +342,53 @@ class ReviewMaterialViewModel
                 val records =
                     mistakeRepository.pageBySubject(
                         subject = subjectCode,
-                        limit = ReviewMaterialGateway.MAX_MISTAKES,
+                        limit = ReviewMaterialGateway.MAX_MISTAKES * 4,
                         offset = 0,
                     )
-                records.take(ReviewMaterialGateway.MAX_MISTAKES).map { record ->
-                    ReviewMistake(
-                        stem = questionStemOf(record.questionId),
-                        errorSummary = record.errorExplain.ifBlank { "（未记录具体错因）" },
-                        correctIdea = record.correctSolution.steps.firstOrNull()?.content.orEmpty(),
-                        // 错因类型已在入库时归一为固定七类，直接透传给模型，
-                        // 让它按「同类错因」合并归纳，而不是逐题复述。
-                        errorType = record.errorType.label,
-                    )
-                }
+                records
+                    .distinctBy { it.questionId }
+                    .take(ReviewMaterialGateway.MAX_MISTAKES)
+                    .map { record ->
+                        val solution = record.correctSolution
+                        ReviewMistake(
+                            stem = questionStemOf(record.questionId),
+                            errorSummary = record.errorExplain.ifBlank { "（未记录具体错因）" },
+                            correctIdea = solution.steps.firstOrNull()?.content.orEmpty(),
+                            // 错因类型已在入库时归一为固定七类，直接透传给模型，
+                            // 让它按「同类错因」合并归纳，而不是逐题复述。
+                            errorType = record.errorType.label,
+                            finalAnswer = solution.finalAnswer,
+                            correctSteps = solution.steps.map { it.content },
+                        )
+                    }
+            }.getOrDefault(emptyList())
+
+        /**
+         * 构造掌握度优先清单。
+         *
+         * 候选只取“本科目错题实际关联到的知识点”，避免从未练过、天然 0 分的节点
+         * 全部挤进重点。生成前按现有算法即时重算，而不是依赖昨天写入的缓存。
+         */
+        private suspend fun loadFocusCandidates(subjectCode: String): List<ReviewFocusCandidate> =
+            runCatching {
+                val stats = reviewSourceRepository.kpointStats(subjectCode)
+                if (stats.isEmpty()) return@runCatching emptyList()
+                masteryRecorder.recompute(stats.map { it.kpointId })
+                val points =
+                    knowledgeRepository.catalogEnsuringSeeded().allKnowledgePoints()
+                        .associateBy { it.id }
+                val mastery = knowledgeRepository.allMastery().associateBy { it.kpointId }
+                val candidates =
+                    stats.mapNotNull { stat ->
+                        val point = points[stat.kpointId] ?: return@mapNotNull null
+                        ReviewFocusCandidate(
+                            kpointId = stat.kpointId,
+                            name = point.name,
+                            score = mastery[stat.kpointId]?.score ?: 0.0,
+                            lastMistakeAtUtc = stat.lastMistakeAt,
+                        )
+                    }
+                ReviewFocusPlanner.order(candidates)
             }.getOrDefault(emptyList())
 
         /** 题干按 questionId 读取；失败返回空串，让模型按错因推断即可。 */
